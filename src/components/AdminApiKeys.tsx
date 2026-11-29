@@ -14,10 +14,12 @@ interface ApiKeyEntry {
   is_active: boolean;
 }
 
-// Gemini (Google) é o único provedor de IA do sistema; as chaves de outros provedores não são mais usadas.
+// Provedores de IA do sistema: Claude (Anthropic) e Gemini (Google). Outros provedores não são usados.
 const PROVIDER_INFO: Record<string, { label: string; link: string }> = {
+  anthropic: { label: "Anthropic (Claude)", link: "https://console.anthropic.com/settings/keys" },
   google: { label: "Google AI (Gemini)", link: "https://aistudio.google.com/apikey" },
 };
+const PROVIDER_ORDER = ["anthropic", "google"];
 
 function maskKey(key: string): string {
   if (!key || key.length < 8) return "••••••••";
@@ -31,17 +33,44 @@ export default function AdminApiKeys() {
   const [editValue, setEditValue] = useState("");
   const [savingProvider, setSavingProvider] = useState<string | null>(null);
   const [visibleKeys, setVisibleKeys] = useState<Set<string>>(new Set());
+  const [primary, setPrimary] = useState<"anthropic" | "google">("google");
+  const [stateReady, setStateReady] = useState(false);
+  const [pausedUntil, setPausedUntil] = useState<string | null>(null);
+  const [savingPrimary, setSavingPrimary] = useState(false);
   const { toast } = useToast();
 
   const loadKeys = async () => {
     setLoading(true);
-    const { data, error } = await supabase.from("ai_api_keys").select("*").eq("provider", "google");
+    const { data, error } = await supabase.from("ai_api_keys").select("*").in("provider", PROVIDER_ORDER);
     if (error) {
       toast({ title: "Erro", description: error.message, variant: "destructive" });
     } else {
-      setKeys((data as any[]) || []);
+      const rows = ((data as any[]) || []).sort((a, b) => PROVIDER_ORDER.indexOf(a.provider) - PROVIDER_ORDER.indexOf(b.provider));
+      setKeys(rows);
+    }
+    // Tabela ai_provider_state (criada pelo SQL do Claude primário). Sem ela, o seletor fica oculto.
+    const { data: st, error: stErr } = await (supabase as any).from("ai_provider_state").select("key, value, until");
+    if (!stErr && st) {
+      setStateReady(true);
+      setPrimary(st.find((r: any) => r.key === "primary")?.value === "anthropic" ? "anthropic" : "google");
+      const cd = st.find((r: any) => r.key === "anthropic_cooldown");
+      setPausedUntil(cd?.until && new Date(cd.until).getTime() > Date.now() ? cd.until : null);
     }
     setLoading(false);
+  };
+
+  const savePrimary = async (value: "anthropic" | "google") => {
+    setSavingPrimary(true);
+    const { error } = await (supabase as any)
+      .from("ai_provider_state")
+      .upsert({ key: "primary", value, updated_at: new Date().toISOString() });
+    if (error) {
+      toast({ title: "Erro", description: error.message, variant: "destructive" });
+    } else {
+      setPrimary(value);
+      toast({ title: "Salvo", description: `IA primária: ${PROVIDER_INFO[value].label}. Vale em até 30 segundos.` });
+    }
+    setSavingPrimary(false);
   };
 
   useEffect(() => { loadKeys(); }, []);
@@ -103,18 +132,47 @@ export default function AdminApiKeys() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-lg">
           <Key className="h-5 w-5" />
-          Chave de IA (Gemini)
+          Chaves de IA (Claude e Gemini)
         </CardTitle>
         <p className="text-sm text-muted-foreground">
-          Todas as funcionalidades de IA do sistema usam o Gemini, do Google, com a chave cadastrada aqui.
+          O provedor primário responde primeiro. Se ele ficar sem crédito, der erro ou devolver uma resposta inutilizável, o Gemini responde no lugar.
         </p>
         <p className="text-xs text-muted-foreground/70">
-          Sem uma chave ativa, as funcionalidades de IA deixam de funcionar e mostram erro. Não há outro provedor nem fallback automático.
+          Geração de imagem e leitura de áudio sempre usam o Gemini. Mantenha a chave do Gemini ativa mesmo com o Claude como primário.
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
+        {stateReady && (
+          <div className="rounded-md border p-4 space-y-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-semibold">IA primária</span>
+              <Button
+                size="sm"
+                variant={primary === "anthropic" ? "default" : "outline"}
+                disabled={savingPrimary}
+                onClick={() => savePrimary("anthropic")}
+              >
+                Claude
+              </Button>
+              <Button
+                size="sm"
+                variant={primary === "google" ? "default" : "outline"}
+                disabled={savingPrimary}
+                onClick={() => savePrimary("google")}
+              >
+                Gemini
+              </Button>
+              {savingPrimary && <Loader2 className="h-4 w-4 animate-spin" />}
+            </div>
+            {primary === "anthropic" && pausedUntil && (
+              <p className="text-xs text-destructive">
+                Claude em pausa por erro de crédito ou chave até {new Date(pausedUntil).toLocaleTimeString("pt-BR")}. O Gemini está respondendo.
+              </p>
+            )}
+          </div>
+        )}
         {keys.length === 0 && (
-          <p className="text-sm text-muted-foreground">Nenhum registro de chave do Google encontrado no banco.</p>
+          <p className="text-sm text-muted-foreground">Nenhum registro de chave encontrado no banco.</p>
         )}
         {keys.map((entry) => {
           const info = PROVIDER_INFO[entry.provider] || { label: entry.provider, link: "#" };
