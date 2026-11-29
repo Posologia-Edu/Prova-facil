@@ -107,10 +107,32 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_provider_state: {
+        Row: {
+          key: string
+          until: string | null
+          updated_at: string
+          value: string | null
+        }
+        Insert: {
+          key: string
+          until?: string | null
+          updated_at?: string
+          value?: string | null
+        }
+        Update: {
+          key?: string
+          until?: string | null
+          updated_at?: string
+          value?: string | null
+        }
+        Relationships: []
+      }
       ai_usage_log: {
         Row: {
           created_at: string
           estimated_cost_usd: number | null
+          fallback_reason: string | null
           id: string
           model: string | null
           prompt_type: string | null
@@ -122,6 +144,7 @@ export type Database = {
         Insert: {
           created_at?: string
           estimated_cost_usd?: number | null
+          fallback_reason?: string | null
           id?: string
           model?: string | null
           prompt_type?: string | null
@@ -133,6 +156,7 @@ export type Database = {
         Update: {
           created_at?: string
           estimated_cost_usd?: number | null
+          fallback_reason?: string | null
           id?: string
           model?: string | null
           prompt_type?: string | null
