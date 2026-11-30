@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
 import { Bot, Send, Loader2, Sparkles, User } from "lucide-react";
 import type { Json } from "@/integrations/supabase/types";
@@ -40,11 +39,18 @@ export default function AITutorChat({
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [hasInitialGrade, setHasInitialGrade] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
 
+  // Só rola a caixa do tutor (nunca o modal) e só quando entra uma mensagem nova.
+  // Resposta do tutor: mostra o COMEÇO dela, para ler de cima para baixo enquanto o texto chega.
+  // Mensagem do professor: vai ao fim, onde aparece o indicador de carregamento.
   useEffect(() => {
-    scrollRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    const box = boxRef.current;
+    if (!box || messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    const el = box.querySelector<HTMLElement>(`[data-msg="${messages.length - 1}"]`);
+    box.scrollTop = last.role === "assistant" && el ? Math.max(0, el.offsetTop - 4) : box.scrollHeight;
+  }, [messages.length]);
 
   const streamChat = async (userMessages: Message[], action: string = "discuss") => {
     setIsLoading(true);
@@ -233,7 +239,7 @@ export default function AITutorChat({
       </div>
 
       {/* Messages */}
-      <ScrollArea className="flex-1 min-h-0 max-h-[300px]">
+      <div ref={boxRef} className="relative flex-1 min-h-0 max-h-[50vh] overflow-y-auto">
         <div className="space-y-3 pr-2">
           {messages.length === 0 && !hasInitialGrade && (
             <div className="text-center py-6 space-y-3">
@@ -249,7 +255,7 @@ export default function AITutorChat({
           )}
 
           {messages.map((msg, i) => (
-            <div key={i} className={`flex gap-2 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+            <div key={i} data-msg={i} className={`flex gap-2 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
               {msg.role === "assistant" && (
                 <div className="h-6 w-6 rounded-full bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
                   <Bot className="h-3.5 w-3.5 text-primary" />
@@ -283,9 +289,8 @@ export default function AITutorChat({
             </div>
           )}
 
-          <div ref={scrollRef} />
         </div>
-      </ScrollArea>
+      </div>
 
       {/* Input */}
       {(hasInitialGrade || messages.length > 0) && (
