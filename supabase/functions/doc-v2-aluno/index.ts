@@ -31,7 +31,7 @@ serve(async (req) => {
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
     const { data: todos } = await db.from("documentation_participants")
-      .select("id, student_name, student_email, pair_index, pair_position, status").eq("room_id", sala.id).eq("participant_role", "student");
+      .select("id, student_name, student_email, pair_index, pair_position, status, paciente_reserva, caso_reserva_id").eq("room_id", sala.id).eq("participant_role", "student");
     const alvo = email.trim().toLowerCase();
     const eu = (todos || []).find((p: any) => (p.student_email || "").trim().toLowerCase() === alvo);
     if (!eu) return forbidden(corsHeaders);
@@ -46,14 +46,19 @@ serve(async (req) => {
 
     const { data: resp } = await db.from("documentation_v2_respostas")
       .select("id, clinical_case_id, respostas, submitted_at, aconselhamento_concluido_at").eq("room_id", sala.id).eq("pair_index", eu.pair_index).maybeSingle();
-    // O caso gravado na resposta é o caso; senão, rodízio pelo índice da dupla.
-    const caso = (resp?.clinical_case_id ? lista.find((c: any) => c.id === resp.clinical_case_id) : null) || lista[eu.pair_index % lista.length];
+    // O caso gravado na resposta é o caso; senão, o paciente reserva que o professor escolheu; senão, rodízio pelo índice da dupla.
+    const casoReservaId = eu.caso_reserva_id || null;
+    const caso = (resp?.clinical_case_id ? lista.find((c: any) => c.id === resp.clinical_case_id) : null)
+      || (casoReservaId ? lista.find((c: any) => c.id === casoReservaId) : null)
+      || lista[eu.pair_index % lista.length];
 
     if (action === "estado") {
       const { data: priv } = await db.from("documentation_v2_privado").select("referencia").eq("case_id", caso.id).maybeSingle();
       return json({
         sala: { id: sala.id, titulo: sala.title, tempo_sugerido_min: sala.tempo_sugerido_min },
         participante: { id: eu.id, nome: eu.student_name, pair_index: eu.pair_index, pair_position: eu.pair_position },
+        // Aluno que faltou à Reconciliação: o caso é um paciente do sistema, escolhido pelo professor.
+        paciente_reserva: !!eu.paciente_reserva,
         parceiro: parceiroRow ? { nome: parceiroRow.student_name } : null,
         caso: { id: caso.id, titulo: caso.title, caso_json: caso.caso_json },
         referencia: Array.isArray(priv?.referencia) ? priv!.referencia : [],

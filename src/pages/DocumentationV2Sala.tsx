@@ -45,8 +45,14 @@ export default function DocumentationV2Sala() {
   });
   const { data: partes } = useQuery({
     queryKey: ["doc-v2-partes", roomId],
-    queryFn: async () => (await supabase.from("documentation_participants").select("id, student_name, student_email, pair_index, pair_position").eq("room_id", roomId!).eq("participant_role", "student").order("pair_index")).data as any[] || [],
+    queryFn: async () => (await supabase.from("documentation_participants").select("id, student_name, student_email, pair_index, pair_position, reconciliation_participant_id, paciente_reserva, caso_reserva_id" as any).eq("room_id", roomId!).eq("participant_role", "student").order("pair_index")).data as any[] || [],
     enabled: !!roomId,
+  });
+  // Quem está na sala de Reconciliação de origem e não entrou aqui (faltou, ou a dupla ficou incompleta).
+  const { data: reconAlunos } = useQuery({
+    queryKey: ["doc-v2-recon-alunos", sala?.reconciliation_room_id],
+    queryFn: async () => (await supabase.from("reconciliation_participants").select("id, student_name, student_email").eq("room_id", sala!.reconciliation_room_id).eq("participant_role", "student").order("student_name")).data as any[] || [],
+    enabled: !!sala?.reconciliation_room_id,
   });
   const { data: respostas } = useQuery({
     queryKey: ["doc-v2-respostas", roomId],
@@ -97,6 +103,34 @@ export default function DocumentationV2Sala() {
       : await supabase.from("documentation_v2_privado" as any).insert({ case_id: caseId, room_id: roomId, referencia: limpa } as any);
     if (error) toast({ title: "Erro ao salvar", description: error.message, variant: "destructive" });
     else { toast({ title: "Conciliação do caso salva" }); qc.invalidateQueries({ queryKey: ["doc-v2-privados", roomId] }); }
+  };
+
+  // Paciente reserva: o aluno que faltou à Reconciliação entra como individual e faz a Documentação com um caso da sala.
+  const [reservaAluno, setReservaAluno] = useState("");
+  const [reservaNome, setReservaNome] = useState("");
+  const [reservaEmail, setReservaEmail] = useState("");
+  const [reservaCaso, setReservaCaso] = useState("");
+  const candidatos = (reconAlunos || []).filter((r: any) => !(partes || []).some((p: any) => p.reconciliation_participant_id === r.id));
+  const incluirReserva = async () => {
+    const origem = candidatos.find((r: any) => r.id === reservaAluno);
+    const nome = (origem?.student_name || reservaNome).trim();
+    const email = (origem?.student_email || reservaEmail).trim().toLowerCase();
+    if (!nome || !/^\S+@\S+\.\S+$/.test(email)) { toast({ title: "Informe o nome e um e-mail válido", variant: "destructive" }); return; }
+    if ((partes || []).some((p: any) => (p.student_email || "").trim().toLowerCase() === email)) { toast({ title: "Esse e-mail já está na sala", variant: "destructive" }); return; }
+    const proximo = Math.max(-1, ...(partes || []).map((p: any) => p.pair_index)) + 1;
+    const { error } = await supabase.from("documentation_participants").insert({
+      room_id: roomId, student_name: nome, student_email: email, pair_index: proximo, pair_position: "S", participant_role: "student",
+      reconciliation_participant_id: origem?.id ?? null, paciente_reserva: true, caso_reserva_id: reservaCaso || null,
+    } as any);
+    if (error) { toast({ title: "Erro ao incluir", description: error.message, variant: "destructive" }); return; }
+    setReservaAluno(""); setReservaNome(""); setReservaEmail(""); setReservaCaso("");
+    toast({ title: "Aluno incluído com paciente reserva" });
+    qc.invalidateQueries({ queryKey: ["doc-v2-partes", roomId] });
+  };
+  const removerReserva = async (id: string) => {
+    const { error } = await (supabase.from("documentation_participants") as any).delete().eq("id", id).eq("paciente_reserva", true);
+    if (error) toast({ title: "Erro ao remover", description: error.message, variant: "destructive" });
+    else qc.invalidateQueries({ queryKey: ["doc-v2-partes", roomId] });
   };
 
   const mudarStatus = async (status: string) => {
@@ -210,7 +244,37 @@ export default function DocumentationV2Sala() {
         onFeito={() => qc.invalidateQueries({ queryKey: ["doc-v2-avaliacoes", roomId] })} />
 
       <Card>
-        <CardHeader><CardTitle className="font-heading text-base font-medium">Duplas e entregas</CardTitle><p className="text-xs text-muted-foreground">Só entraram as duplas completas da Reconciliação. A IA sugere a nota; você confirma e libera a devolutiva.</p></CardHeader>
+        <CardHeader>
+          <CardTitle className="font-heading text-base font-medium">Aluno que faltou à Reconciliação</CardTitle>
+          <p className="text-xs text-muted-foreground">Ele faz a Documentação sozinho, com um paciente reserva: um dos casos desta sala. A nota usa a mesma rubrica, sem desconto. Se você não escolher o caso, vale o rodízio.</p>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="reserva-aluno">Aluno da sala de Reconciliação</Label>
+            <select id="reserva-aluno" value={reservaAluno} onChange={(e) => setReservaAluno(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
+              <option value="">{sala.reconciliation_room_id ? (candidatos.length ? "Outro aluno (digite abaixo)" : "Ninguém fora da sala (digite abaixo)") : "Digite abaixo"}</option>
+              {candidatos.map((r: any) => <option key={r.id} value={r.id}>{r.student_name}</option>)}
+            </select>
+          </div>
+          <div>
+            <Label htmlFor="reserva-caso">Paciente reserva</Label>
+            <select id="reserva-caso" value={reservaCaso} onChange={(e) => setReservaCaso(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
+              <option value="">Rodízio automático</option>
+              {(casos || []).map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+            </select>
+          </div>
+          {!reservaAluno && (
+            <>
+              <div><Label htmlFor="reserva-nome">Nome</Label><Input id="reserva-nome" value={reservaNome} onChange={(e) => setReservaNome(e.target.value)} placeholder="Nome do aluno" /></div>
+              <div><Label htmlFor="reserva-email">E-mail</Label><Input id="reserva-email" type="email" value={reservaEmail} onChange={(e) => setReservaEmail(e.target.value)} placeholder="e-mail que o aluno vai usar" /></div>
+            </>
+          )}
+          <div className="sm:col-span-2"><Button onClick={incluirReserva} disabled={!(casos || []).length}><Plus className="mr-1 h-4 w-4" />Incluir com paciente reserva</Button></div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="font-heading text-base font-medium">Duplas e entregas</CardTitle><p className="text-xs text-muted-foreground">Entraram as duplas completas da Reconciliação; quem faltou entra pelo quadro acima, com a marca “paciente reserva”. A IA sugere a nota; você confirma e libera a devolutiva.</p></CardHeader>
         <CardContent>
           {duplas.size === 0 ? <p className="text-sm text-muted-foreground">Nenhuma dupla.</p> : (
             <ul className="divide-y text-sm">
@@ -223,6 +287,12 @@ export default function DocumentationV2Sala() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span><b>Dupla {i + 1}</b>: {g.map((p) => p.student_name).join(" e ")}</span>
                       <span className="flex items-center gap-2">
+                        {g.some((p: any) => p.paciente_reserva) && (
+                          <Badge variant="outline" title="Faltou à Reconciliação. Faz a Documentação com um paciente do sistema; a rubrica é a mesma.">
+                            Paciente reserva{(() => { const id = g.find((p: any) => p.caso_reserva_id)?.caso_reserva_id; const t = (casos || []).find((c) => c.id === id)?.title; return t ? `: ${t}` : ""; })()}
+                          </Badge>
+                        )}
+                        {!resp && g.some((p: any) => p.paciente_reserva) && <Button size="sm" variant="ghost" aria-label="Remover aluno" onClick={() => removerReserva(g[0].id)}><Trash2 className="h-3.5 w-3.5" /></Button>}
                         {av?.confirmada && <Badge variant="secondary" title={`Rubrica ${Number(av.nota).toFixed(2)} · revisão recebida ${revisaoRecebida(i) == null ? "—" : revisaoRecebida(i)!.toFixed(2)}`}>Final {(notaFinalDocV2(Number(av.nota), revisaoRecebida(i)) ?? 0).toFixed(2).replace(".", ",")}/10{av.liberada ? " · liberada" : ""}</Badge>}
                         {resp && sala.usa_paciente && !resp.aconselhamento_concluido_at && <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Aconselhamento pendente</Badge>}
                         {resp ? <Badge className="gap-1"><CheckCircle2 className="h-3 w-3" />Enviada</Badge> : <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Pendente</Badge>}

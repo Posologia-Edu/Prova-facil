@@ -29,6 +29,7 @@ type Estado = {
   caso: { id: string; titulo: string; caso_json: CasoV2 };
   referencia: ItemReferencia[];
   enviada: boolean;
+  paciente_reserva?: boolean;
   respostas: any;
   usa_paciente?: boolean;
   aconselhamento_concluido?: boolean;
@@ -137,6 +138,13 @@ export default function DocV2Aluno({ room, participant, accessCode, email }: Pro
               {estado.sala.tempo_sugerido_min && !finalizada && <DocV2Cronometro minutos={estado.sala.tempo_sugerido_min} chave={`docv2-inicio:${room.id}:${participant.id}`} />}
             </CardHeader>
           </Card>
+
+          {estado.paciente_reserva && (
+            <div className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>Você não fez a Reconciliação, então esta atividade usa um paciente do sistema, escolhido pelo professor. Os documentos são avaliados pelos mesmos critérios de todos.</p>
+            </div>
+          )}
 
           <Card>
             <CardHeader><CardTitle className="flex items-center gap-2 font-heading text-base font-medium"><BookOpen className="h-4 w-4" />{caso.titulo}</CardTitle></CardHeader>
