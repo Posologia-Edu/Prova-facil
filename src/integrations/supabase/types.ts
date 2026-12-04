@@ -7454,6 +7454,85 @@ export type Database = {
           },
         ]
       }
+      soap_v2_reserva_alunos: {
+        Row: {
+          case_index: number | null
+          created_at: string
+          participant_id: string
+          room_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          case_index?: number | null
+          created_at?: string
+          participant_id: string
+          room_id: string
+          updated_at?: string
+        }
+        Update: {
+          case_index?: number | null
+          created_at?: string
+          participant_id?: string
+          room_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "soap_v2_reserva_alunos_participant_id_fkey"
+            columns: ["participant_id"]
+            isOneToOne: true
+            referencedRelation: "soap_participants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "soap_v2_reserva_alunos_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "soap_rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      soap_v2_reserva_fichas: {
+        Row: {
+          case_index: number
+          gerada_em: string | null
+          respostas: NonNullable<Json>
+          revisada: boolean
+          room_id: string
+          titulo: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          case_index: number
+          gerada_em?: string | null
+          respostas?: NonNullable<Json>
+          revisada?: boolean
+          room_id: string
+          titulo?: string | null
+          updated_at?: string
+        }
+        Update: {
+          case_index?: number
+          gerada_em?: string | null
+          respostas?: NonNullable<Json>
+          revisada?: boolean
+          room_id?: string
+          titulo?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "soap_v2_reserva_fichas_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "soap_rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       student_achievements: {
         Row: {
           achievement_id: string
