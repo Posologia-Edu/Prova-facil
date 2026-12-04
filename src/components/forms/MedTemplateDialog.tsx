@@ -12,6 +12,7 @@ import { toast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookmarkPlus, FileText, Star, Trash2 } from "lucide-react";
+import { getNativeTemplates } from "@/lib/form-templates";
 
 type MedColumn = { id: string; label: string };
 type MedFormContent = { columns: MedColumn[]; rows_score: number; answer_rows?: Record<string, string>[] };
@@ -44,8 +45,17 @@ export default function MedTemplateDialog({ open, onOpenChange, onApply }: MedTe
     enabled: open,
   });
 
+  // Modelos nativos do quadro resumo (e o espelho por caso) ficam na lista de modelos do módulo de Documentação.
+  const nativos = getNativeTemplates("pharmacy", "documentacao")
+    .filter((t) => t.form_type === "medication_summary" || t.form_type === "medication_answer_key")
+    .map((t, i) => ({ ...t, id: "native-" + i, native: true }));
+  const lista: any[] = [...nativos, ...userTemplates];
+
   const applyTemplate = (t: any) => {
-    const content = typeof t.content_json === "string" ? JSON.parse(t.content_json) : t.content_json;
+    let content: any = t.content_json;
+    if (typeof content === "string") {
+      try { content = JSON.parse(content); } catch { toast({ title: "Template inválido", description: "O conteúdo deste template está corrompido.", variant: "destructive" }); return; }
+    }
     onApply(t.title, t.form_type, content as MedFormContent);
     onOpenChange(false);
     toast({ title: "Template aplicado!", description: `"${t.title}" foi carregado.` });
@@ -68,16 +78,17 @@ export default function MedTemplateDialog({ open, onOpenChange, onApply }: MedTe
           </DialogTitle>
         </DialogHeader>
         <ScrollArea className="h-[55vh] mt-3">
-          {userTemplates.length === 0 ? (
+          {lista.length === 0 ? (
             <div className="text-center py-8">
               <p className="text-sm text-muted-foreground">Nenhum template de Quadro Resumo salvo ainda.</p>
               <p className="text-xs text-muted-foreground mt-1">Salve um Quadro Resumo existente como template usando o botão ⭐ no editor.</p>
             </div>
           ) : (
             <div className="space-y-3">
-              {userTemplates.map((t: any) => {
+              {lista.map((t: any) => {
                 const content = typeof t.content_json === "string" ? JSON.parse(t.content_json) : t.content_json;
                 const colCount = content?.columns?.length || 0;
+                const casos = content?.case_answers ? Object.keys(content.case_answers).length : 0;
                 return (
                   <Card key={t.id} className="cursor-pointer hover:border-primary/50 transition-colors">
                     <CardHeader className="pb-2">
@@ -88,16 +99,18 @@ export default function MedTemplateDialog({ open, onOpenChange, onApply }: MedTe
                         </div>
                         <div className="flex gap-1">
                           <Button size="sm" onClick={() => applyTemplate(t)}>Aplicar</Button>
-                          <Button size="sm" variant="ghost" onClick={() => deleteTemplate(t.id)}>
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
+                          {!t.native && (
+                            <Button size="sm" variant="ghost" onClick={() => deleteTemplate(t.id)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                         </div>
                       </div>
                     </CardHeader>
                     <CardContent className="pt-0">
                       <div className="flex gap-2">
-                        <Badge variant="outline" className="text-xs">Quadro Resumo</Badge>
-                        <Badge variant="secondary" className="text-xs">{colCount} colunas</Badge>
+                        <Badge variant="outline" className="text-xs">{t.form_type === "medication_answer_key" ? "Espelho" : "Quadro Resumo"}</Badge>
+                        <Badge variant="secondary" className="text-xs">{casos ? casos + " casos" : colCount + " colunas"}</Badge>
                       </div>
                     </CardContent>
                   </Card>

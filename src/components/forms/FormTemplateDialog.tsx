@@ -24,13 +24,17 @@ type FormTemplateDialogProps = {
   area: string;
   moduleType: string;
   onApply: (title: string, formType: string, fields: FormField[]) => void;
+  /** Modelos cujo conteúdo não é uma lista de campos (espelhos por caso). Sem isto, eles não podem ser aplicados. */
+  onApplyRaw?: (title: string, formType: string, content: any) => void;
+  /** Tipos de formulário que pertencem a outra aba do editor e não devem aparecer aqui. */
+  excludeFormTypes?: string[];
   /** Só no roteiro do paciente da simulação: habilita a aba "Pacientes virtuais" (casos v2 de Farmácia do professor). */
   virtualPatients?: { onApplyCase: (c: { title: string; script: string; roteiro: PatientRoteiro; source_vp_id?: string }) => void };
 };
 
-export default function FormTemplateDialog({ open, onOpenChange, area, moduleType, onApply, virtualPatients }: FormTemplateDialogProps) {
+export default function FormTemplateDialog({ open, onOpenChange, area, moduleType, onApply, onApplyRaw, excludeFormTypes, virtualPatients }: FormTemplateDialogProps) {
   const queryClient = useQueryClient();
-  const nativeTemplates = getNativeTemplates(area, moduleType);
+  const nativeTemplates = getNativeTemplates(area, moduleType).filter((t) => !excludeFormTypes?.includes(t.form_type));
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [shareTarget, setShareTarget] = useState<{ id: string; title: string } | null>(null);
 
@@ -122,8 +126,18 @@ export default function FormTemplateDialog({ open, onOpenChange, area, moduleTyp
   };
 
   const applyTemplate = (t: NativeTemplate | any) => {
-    const fields = Array.isArray(t.content_json) ? t.content_json : JSON.parse(t.content_json);
-    onApply(t.title, t.form_type, fields);
+    let content: any = t.content_json;
+    if (typeof content === "string") {
+      try { content = JSON.parse(content); } catch { toast({ title: "Template inválido", description: "O conteúdo deste template está corrompido.", variant: "destructive" }); return; }
+    }
+    if (Array.isArray(content)) {
+      onApply(t.title, t.form_type, content);
+    } else if (content && typeof content === "object" && onApplyRaw) {
+      onApplyRaw(t.title, t.form_type, content);
+    } else {
+      toast({ title: "Não foi possível aplicar", description: "Este modelo não cabe neste formulário.", variant: "destructive" });
+      return;
+    }
     onOpenChange(false);
     toast({ title: "Template aplicado!", description: `"${t.title}" foi carregado no formulário.` });
   };

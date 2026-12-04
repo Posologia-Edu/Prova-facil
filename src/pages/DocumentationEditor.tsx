@@ -181,6 +181,15 @@ export default function DocumentationEditor() {
     return defaultTitles[type] || "Formulário";
   };
 
+  /** Espelhos prontos vêm por "caso 1, 2, 3...". Entram nos casos da sala pela ordem; sobra de espelho sem caso é ignorada. */
+  const remapearPorPosicao = <T,>(caseAnswers: any): Record<string, T> | null => {
+    if (!caseAnswers || typeof caseAnswers !== "object" || Array.isArray(caseAnswers) || clinicalCases.length === 0) return null;
+    const chaves = Object.keys(caseAnswers).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const out: Record<string, T> = {};
+    chaves.slice(0, clinicalCases.length).forEach((k, i) => { out[clinicalCases[i].id] = caseAnswers[k]; });
+    return out;
+  };
+
   const hasReferralAnswerKeyDraftContent = (cases: Record<string, FormField[]>) => {
     return Object.values(cases).some((fields) => fields.length > 0);
   };
@@ -1136,7 +1145,14 @@ export default function DocumentationEditor() {
           )}
         </TabsContent>
       </Tabs>
-      <FormTemplateDialog open={templateDialogOpen} onOpenChange={setTemplateDialogOpen} area="pharmacy" moduleType="documentacao" onApply={(title, ft, fields) => { setEditingFormId(null); setFormTitle(title); setFormType(ft); setFormFields(fields); setAnswerKeyByCaseId({}); }} />
+      <FormTemplateDialog open={templateDialogOpen} onOpenChange={setTemplateDialogOpen} area="pharmacy" moduleType="documentacao" excludeFormTypes={["medication_summary", "medication_answer_key"]} onApply={(title, ft, fields) => { setEditingFormId(null); setFormTitle(title); setFormType(ft); setFormFields(fields); setAnswerKeyByCaseId({}); }} onApplyRaw={(title, ft, content) => {
+        // Espelho por caso: os modelos trazem caso 1, 2, 3... e entram nos casos da sala pela ordem.
+        const porCaso = remapearPorPosicao<FormField[]>(content?.case_answers);
+        if (ft === "referral_answer_key" && clinicalCases.length === 0) { toast({ title: "Cadastre os casos clínicos primeiro", description: "O espelho entra nos casos da sala, pela ordem.", variant: "destructive" }); return; }
+        if (ft !== "referral_answer_key" || !porCaso) { toast({ title: "Não foi possível aplicar", description: "Este modelo não cabe neste formulário.", variant: "destructive" }); return; }
+        setEditingFormId(null); setFormTitle(title); setFormType(ft); setFormFields([]); setAnswerKeyByCaseId(porCaso);
+        setActiveAnswerKeyCaseId(clinicalCases[0].id);
+      }} />
       {saveTemplateForm && <SaveAsTemplateDialog open={saveTemplateDialogOpen} onOpenChange={setSaveTemplateDialogOpen} area="pharmacy" moduleType="documentacao" formTitle={saveTemplateForm.title} formType={saveTemplateForm.form_type} contentJson={
         Array.isArray(saveTemplateForm.content_json)
           ? saveTemplateForm.content_json
@@ -1144,7 +1160,18 @@ export default function DocumentationEditor() {
               ? Object.values(saveTemplateForm.content_json.case_answers).flat() as FormField[]
               : [])
       } />}
-      <MedTemplateDialog open={medTemplateDialogOpen} onOpenChange={setMedTemplateDialogOpen} onApply={(title, ft, content) => { setEditingMedFormId(null); setMedTitle(title); setMedType(ft); setMedColumns(content.columns || []); setMedRowsScore(content.rows_score || 1); setMedAnswerRows(content.answer_rows || []); }} />
+      <MedTemplateDialog open={medTemplateDialogOpen} onOpenChange={setMedTemplateDialogOpen} onApply={(title, ft, content: any) => {
+        setEditingMedFormId(null); setMedTitle(title); setMedType(ft);
+        if (ft === "medication_answer_key" && content?.case_answers) {
+          const porCaso = remapearPorPosicao<MedCaseContent>(content.case_answers);
+          if (!porCaso) { toast({ title: "Cadastre os casos clínicos primeiro", description: "O espelho entra nos casos da sala, pela ordem.", variant: "destructive" }); return; }
+          setMedAnswerKeyByCaseId(porCaso); setActiveMedAnswerKeyCaseId(clinicalCases[0].id);
+          setMedColumns([]); setMedRowsScore(1); setMedAnswerRows([]);
+          return;
+        }
+        setMedAnswerKeyByCaseId({});
+        setMedColumns(content.columns || []); setMedRowsScore(content.rows_score || 1); setMedAnswerRows(content.answer_rows || []);
+      }} />
       {saveMedTemplateForm && <SaveMedTemplateDialog open={saveMedTemplateDialogOpen} onOpenChange={setSaveMedTemplateDialogOpen} formTitle={saveMedTemplateForm.title} formType={saveMedTemplateForm.form_type} contentJson={saveMedTemplateForm.content_json} />}
       {editingParticipant && (
         <ParticipantEditDialog
