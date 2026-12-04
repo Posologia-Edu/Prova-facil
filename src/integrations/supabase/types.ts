@@ -2103,8 +2103,10 @@ export type Database = {
       }
       documentation_participants: {
         Row: {
+          caso_reserva_id: string | null
           created_at: string
           id: string
+          paciente_reserva: boolean
           pair_index: number
           pair_position: string
           participant_role: string
@@ -2116,8 +2118,10 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          caso_reserva_id?: string | null
           created_at?: string
           id?: string
+          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
@@ -2128,8 +2132,10 @@ export type Database = {
           student_name?: string
         }
         Update: {
+          caso_reserva_id?: string | null
           created_at?: string
           id?: string
+          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
@@ -2140,6 +2146,13 @@ export type Database = {
           student_name?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "documentation_participants_caso_reserva_id_fkey"
+            columns: ["caso_reserva_id"]
+            isOneToOne: false
+            referencedRelation: "documentation_clinical_cases"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "documentation_participants_reconciliation_participant_id_fkey"
             columns: ["reconciliation_participant_id"]
