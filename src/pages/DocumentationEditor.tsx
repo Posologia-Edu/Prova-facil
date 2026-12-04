@@ -43,6 +43,9 @@ export default function DocumentationEditor() {
     enabled: !!roomId,
   });
 
+  // Sala da Documentação v2 não usa este editor (formulários e casos da v1): vai para a tela da v2.
+  useEffect(() => { if (room && (room as any).schema_version === 2 && roomId) navigate(`/simulations/documentation/v2/${roomId}`, { replace: true }); }, [room, roomId, navigate]);
+
   const { data: participants = [], refetch: refetchParticipants } = useQuery({
     queryKey: ["documentation-participants", roomId],
     queryFn: async () => {

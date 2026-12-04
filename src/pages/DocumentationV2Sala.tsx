@@ -16,6 +16,7 @@ import { validarPersona } from "@/lib/doc-v2-paciente";
 import { notaFinalDocV2, notaRevisao } from "@/lib/doc-v2-nota";
 import DocV2Panorama from "@/components/documentation/DocV2Panorama";
 import DocV2Lote from "@/components/documentation/DocV2Lote";
+import { sincronizarDaReconV2 } from "@/lib/doc-v2-importar";
 import DocV2OcorrenciaEditor from "@/components/documentation/DocV2OcorrenciaEditor";
 import { ESQUEMAS_EXTRA, EXTRAS_DISPONIVEIS, extrasValidos, type ExtraId } from "@/lib/doc-v2-extras";
 
@@ -53,6 +54,15 @@ export default function DocumentationV2Sala() {
     queryKey: ["doc-v2-partes", roomId],
     queryFn: async () => (await supabase.from("documentation_participants").select("id, student_name, student_email, pair_index, pair_position, reconciliation_participant_id, paciente_reserva, caso_reserva_id" as any).eq("room_id", roomId!).eq("participant_role", "student").order("pair_index")).data as any[] || [],
     enabled: !!roomId,
+  });
+  // Salas de Reconciliação v2 do professor, para importar (ou atualizar) casos e duplas depois de a sala existir.
+  const { data: reconSalas } = useQuery({
+    queryKey: ["doc-v2-recon-salas"],
+    queryFn: async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return [];
+      return ((await supabase.from("reconciliation_rooms").select("id, title, access_code, schema_version").eq("user_id", session.user.id).is("deleted_at", null).order("created_at", { ascending: false })).data as any[] || []).filter((r) => r.schema_version === 2);
+    },
   });
   // Quem está na sala de Reconciliação de origem e não entrou aqui (faltou, ou a dupla ficou incompleta).
   const { data: reconAlunos } = useQuery({
@@ -112,6 +122,22 @@ export default function DocumentationV2Sala() {
   };
 
   // Paciente reserva: o aluno que faltou à Reconciliação entra como individual e faz a Documentação com um caso da sala.
+  const [origemId, setOrigemId] = useState("");
+  const [importando, setImportando] = useState(false);
+  useEffect(() => { if (sala?.reconciliation_room_id && !origemId) setOrigemId(sala.reconciliation_room_id); }, [sala]); // eslint-disable-line react-hooks/exhaustive-deps
+  const importarDaRecon = async () => {
+    if (!origemId) return;
+    setImportando(true);
+    try {
+      const r = await sincronizarDaReconV2(roomId!, origemId);
+      if (sala?.reconciliation_room_id !== origemId) await supabase.from("documentation_rooms").update({ reconciliation_room_id: origemId } as any).eq("id", roomId!);
+      for (const k of ["doc-v2-sala", "doc-v2-casos", "doc-v2-privados", "doc-v2-partes", "doc-v2-recon-alunos", "doc-v2-recon-respostas"]) qc.invalidateQueries({ queryKey: [k] });
+      const partes = [r.casos ? r.casos + " caso(s) novo(s)" : "", r.atualizados ? r.atualizados + " caso(s) atualizado(s) para o dossiê v2" : "", r.alunos ? r.alunos + " aluno(s)" : ""].filter(Boolean);
+      toast({ title: partes.length ? "Importado: " + partes.join(", ") : "Nada novo para importar", description: r.conflitos ? r.conflitos + " aluno(s) não entraram porque a dupla já está ocupada na sala." : (!partes.length ? "A Reconciliação precisa ter casos v2 e duplas completas." : undefined) });
+    } catch (e: any) {
+      toast({ title: "Erro ao importar", description: e?.message, variant: "destructive" });
+    } finally { setImportando(false); }
+  };
   const [reservaAluno, setReservaAluno] = useState("");
   const [reservaNome, setReservaNome] = useState("");
   const [reservaEmail, setReservaEmail] = useState("");
@@ -248,6 +274,23 @@ export default function DocumentationV2Sala() {
       <DocV2Lote respostas={(respostas || []).filter((r: any) => r.submitted_at)} corrigidas={new Set((avaliacoes || []).map((a: any) => a.response_id as string))}
         usaPaciente={!!sala.usa_paciente} extras={extras} referenciaDe={referenciaDe} nomeDe={nomeDupla}
         onFeito={() => qc.invalidateQueries({ queryKey: ["doc-v2-avaliacoes", roomId] })} />
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="font-heading text-base font-medium">Importar da Reconciliação v2</CardTitle>
+          <p className="text-xs text-muted-foreground">Traz os casos com dossiê v2, a conciliação de referência de cada um e as duplas completas. Pode repetir sem duplicar: casos que vieram sem dossiê (pelo botão da v1) são atualizados.</p>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[16rem] flex-1">
+            <Label htmlFor="origem-recon">Sala de Reconciliação</Label>
+            <select id="origem-recon" value={origemId} onChange={(e) => setOrigemId(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
+              <option value="">Escolha a sala</option>
+              {(reconSalas || []).map((r: any) => <option key={r.id} value={r.id}>{r.title} (PIN {r.access_code})</option>)}
+            </select>
+          </div>
+          <Button onClick={importarDaRecon} disabled={!origemId || importando}>{importando ? "Importando..." : "Importar / atualizar"}</Button>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

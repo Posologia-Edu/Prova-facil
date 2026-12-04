@@ -13,7 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plus, Users, Settings, Play, Trash2, GraduationCap, FileText, Copy, Share2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
-import { derivarReferencia } from "@/lib/doc-v2";
+import { sincronizarDaReconV2 } from "@/lib/doc-v2-importar";
 import ShareRoomDialog from "@/components/ShareRoomDialog";
 import EditableRoomTitle from "@/components/EditableRoomTitle";
 import SimulationRoomCard from "@/components/SimulationRoomCard";
@@ -84,42 +84,8 @@ export default function DocumentationRooms() {
     },
   });
 
-  /**
-   * Documentação v2: traz da Reconciliação v2 só as duplas completas (individuais também), os casos com dossiê v2 e,
-   * para cada caso, a conciliação de referência derivada (rascunho que o professor revisa na tela da sala).
-   */
-  async function importarDaReconV2(docRoomId: string, reconRoomId: string) {
-    const { data: partes } = await supabase.from("reconciliation_participants").select("*").eq("room_id", reconRoomId).eq("participant_role", "student");
-    const porDupla = new Map<number, any[]>();
-    for (const p of partes || []) if (p.pair_index >= 0) porDupla.set(p.pair_index, [...(porDupla.get(p.pair_index) || []), p]);
-    const completas = [...porDupla.values()].filter((g) => g.length === 2 || (g.length === 1 && g[0].pair_position === "S")).flat();
-    if (completas.length) {
-      const { error } = await supabase.from("documentation_participants").insert(completas.map((rp: any) => ({
-        room_id: docRoomId, student_name: rp.student_name, student_email: rp.student_email, pair_index: rp.pair_index,
-        pair_position: rp.pair_position, reconciliation_participant_id: rp.id, participant_role: "student",
-      })));
-      if (error) throw error;
-    }
-
-    const { data: casos } = await supabase.from("reconciliation_clinical_cases").select("*").eq("room_id", reconRoomId).order("position", { ascending: true });
-    const v2 = (casos || []).filter((c: any) => c.caso_json);
-    if (!v2.length) return;
-    const { data: novos, error } = await supabase.from("documentation_clinical_cases").insert(v2.map((rc: any, i: number) => ({
-      room_id: docRoomId, reconciliation_case_id: rc.id, title: rc.title, content: "", position: i, caso_json: rc.caso_json,
-    })) as any).select("id, reconciliation_case_id");
-    if (error) throw error;
-    const { data: privados } = await supabase.from("reconciliation_v2_privado" as any).select("case_id, prescricao, gabarito").eq("room_id", reconRoomId);
-    const porCaso = new Map<string, any>(((privados as any[]) || []).map((p) => [p.case_id, p]));
-    const linhas = (novos || []).map((n: any) => {
-      const pv = porCaso.get(n.reconciliation_case_id);
-      const referencia = pv ? derivarReferencia(Array.isArray(pv.prescricao) ? pv.prescricao : [], Array.isArray(pv.gabarito?.discrepancias) ? pv.gabarito.discrepancias : []) : [];
-      return { case_id: n.id, room_id: docRoomId, referencia, gabarito: { discrepancias: pv?.gabarito?.discrepancias || [] } };
-    });
-    if (linhas.length) {
-      const { error: e2 } = await supabase.from("documentation_v2_privado" as any).insert(linhas as any);
-      if (e2) throw e2;
-    }
-  }
+  // Documentação v2: alunos, casos e conciliação de referência vêm da Reconciliação v2 (lib/doc-v2-importar).
+  const importarDaReconV2 = (docRoomId: string, reconRoomId: string) => sincronizarDaReconV2(docRoomId, reconRoomId);
 
   const createRoom = useMutation({
     mutationFn: async () => {
