@@ -444,6 +444,10 @@ async function tryClaude(
     }
     return { ok: true, response: new Response(body2, { status: 200, headers: { "Content-Type": "text/event-stream" } }) };
   } catch (err) {
+    // Com signal próprio o SDK reporta o estouro do tempo como "abortado". Se quem chamou NÃO cancelou, foi o tempo: desvia.
+    if (err instanceof Anthropic.APIUserAbortError && !options.signal?.aborted) {
+      return { ok: false, failure: { reason: "timeout", pause: false, fallback: true, status: 504, message: `Claude passou de ${CLAUDE_TIMEOUT_MS / 1000}s` } };
+    }
     return { ok: false, failure: classifyClaudeError(err) };
   }
 }
