@@ -585,7 +585,7 @@ export default function SoapControl() {
 
         <TabsContent value="pairs" className="mt-6 space-y-4">
           {(room as any)?.schema_version === 2 && (
-            <SoapReservaPainel roomId={roomId!} anamnesisRoomId={(room as any)?.anamnesis_room_id ?? null} fichas={(room as any)?.fichas_reserva} participantes={participants as any[]} />
+            <SoapReservaPainel roomId={roomId!} anamnesisRoomId={(room as any)?.anamnesis_room_id ?? null} participantes={participants as any[]} />
           )}
           <div className="flex gap-2 flex-wrap">
             <Button onClick={formPairsAuto} disabled={unpaired.length < 2}>

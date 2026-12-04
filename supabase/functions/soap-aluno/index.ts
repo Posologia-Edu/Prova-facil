@@ -77,13 +77,13 @@ serve(async (req) => {
 
     const db = adminClient();
     const { data: salas } = await db.from("soap_rooms")
-      .select("id, access_code, title, status, schema_version, anamnesis_room_id, user_id, fichas_reserva")
+      .select("id, access_code, title, status, schema_version, anamnesis_room_id, user_id")
       .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
 
     const { data: todos } = await db.from("soap_participants")
-      .select("id, student_name, student_email, pair_index, pair_position, status, participant_role, anamnesis_participant_id, paciente_reserva, reserva_case_index").eq("room_id", sala.id);
+      .select("id, student_name, student_email, pair_index, pair_position, status, participant_role, anamnesis_participant_id").eq("room_id", sala.id);
     const alvo = email.trim().toLowerCase();
     // Com e-mail repetido, vale a linha que já está em dupla.
     const eu: any = acharAluno(todos as any[], alvo);
@@ -116,10 +116,16 @@ serve(async (req) => {
       if (eu.status === "waiting") await db.from("soap_participants").update({ status: "joined" }).eq("id", eu.id);
 
       // Paciente reserva: quem faltou à anamnese recebe a ficha de atendimento do caso que o professor escolheu, no lugar do registro.
-      const fichaReserva = eu.paciente_reserva && eu.reserva_case_index !== null && eu.reserva_case_index !== undefined && sala.anamnesis_room_id
-        && (sala.fichas_reserva as any)?.[String(eu.reserva_case_index)]?.revisada ? (sala.fichas_reserva as any)[String(eu.reserva_case_index)] : null;
+      // A marcação e as fichas ficam em tabelas privadas (o aluno anônimo não as lê nem as altera).
+      const { data: rsv } = await db.from("soap_v2_reserva_alunos").select("case_index").eq("participant_id", eu.id).maybeSingle();
+      const ehReserva = !!rsv;
+      let fichaReserva: any = null;
+      if (rsv && rsv.case_index !== null && rsv.case_index !== undefined && sala.anamnesis_room_id) {
+        const { data: fi } = await db.from("soap_v2_reserva_fichas").select("respostas, revisada").eq("room_id", sala.id).eq("case_index", rsv.case_index).maybeSingle();
+        if (fi?.revisada) fichaReserva = fi;
+      }
       // Reserva sem ficha revisada ainda: não procura registro nenhum (o aluno faltou), a tela avisa que a ficha ainda não foi liberada.
-      const anamPid = eu.paciente_reserva ? null : await resolverAnamnese(db, sala, eu);
+      const anamPid = ehReserva ? null : await resolverAnamnese(db, sala, eu);
       let patientName: string | null = null;
       let anamnesisAnswers: Record<string, any> = {};
       let anamnesisFieldLabels: Record<string, string> = {};
@@ -163,7 +169,7 @@ serve(async (req) => {
 
       return json({
         ok: true, sala: salaPub, participante: { ...eu, anamnesis_participant_id: anamPid }, parceiro: parceiroPub,
-        patientName, anamnesisAnswers, anamnesisFieldLabels, registro, anamneseRotulada, pacienteReserva: !!eu.paciente_reserva,
+        patientName, anamnesisAnswers, anamnesisFieldLabels, registro, anamneseRotulada, pacienteReserva: ehReserva,
         soapForm, peerForm, soapEnviado: !!meuSoap, fasePar: par.fase, respostasParceiro: par.respostas_parceiro,
       });
     }

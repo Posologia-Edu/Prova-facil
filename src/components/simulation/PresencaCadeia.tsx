@@ -21,7 +21,9 @@ async function carregar(reconRoomId: string | null, docRoomId: string | null): P
   })() : null;
 
   const soap: EtapaCadeia | null = soapId ? await (async () => {
-    const parts = alunos((await db.from("soap_participants").select("id, student_name, student_email, participant_role, paciente_reserva").eq("room_id", soapId)).data);
+    const parts = alunos((await db.from("soap_participants").select("id, student_name, student_email, participant_role").eq("room_id", soapId)).data);
+    const marcados = new Set(((await db.from("soap_v2_reserva_alunos").select("participant_id").eq("room_id", soapId)).data || []).map((r: any) => r.participant_id));
+    for (const p of parts) p.paciente_reserva = marcados.has(p.id);
     const resp = (await db.from("soap_responses").select("participant_id").eq("room_id", soapId).is("target_participant_id", null)).data || [];
     return { participantes: parts, entregues: new Set(resp.map((r: any) => r.participant_id)) };
   })() : null;

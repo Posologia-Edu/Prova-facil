@@ -19,10 +19,9 @@ type Ficha = { respostas: Record<string, any>; revisada: boolean; titulo?: strin
  * O professor marca o aluno, escolhe um caso da sala de anamnese vinculada e revisa a ficha de atendimento
  * (o formulário de anamnese preenchido a partir do roteiro, gerado pela IA), que ocupa o lugar do registro.
  */
-export default function SoapReservaPainel({ roomId, anamnesisRoomId, fichas, participantes }: {
+export default function SoapReservaPainel({ roomId, anamnesisRoomId, participantes }: {
   roomId: string;
   anamnesisRoomId: string | null;
-  fichas: Record<string, Ficha> | null | undefined;
   participantes: any[];
 }) {
   const qc = useQueryClient();
@@ -44,28 +43,43 @@ export default function SoapReservaPainel({ roomId, anamnesisRoomId, fichas, par
     },
   });
 
+  // Marcação e fichas ficam em tabelas privadas (o aluno anônimo não as lê): só o dono da sala chega a elas.
+  const { data: reservas } = useQuery({
+    queryKey: ["soap-reserva-alunos", roomId],
+    queryFn: async () => ((await db.from("soap_v2_reserva_alunos").select("participant_id, case_index").eq("room_id", roomId)).data || []) as { participant_id: string; case_index: number | null }[],
+  });
+  const { data: fichasDb } = useQuery({
+    queryKey: ["soap-reserva-fichas", roomId],
+    queryFn: async () => {
+      const out: Record<string, Ficha> = {};
+      for (const f of ((await db.from("soap_v2_reserva_fichas").select("case_index, respostas, revisada, titulo, gerada_em").eq("room_id", roomId)).data || []) as any[]) out[String(f.case_index)] = { respostas: f.respostas || {}, revisada: !!f.revisada, titulo: f.titulo, gerada_em: f.gerada_em };
+      return out;
+    },
+  });
+  const fichas = fichasDb || {};
+  const marcados = new Map((reservas || []).map((r) => [r.participant_id, r.case_index] as const));
   const alunos = participantes.filter((p) => p.participant_role !== "teacher");
-  const atualizar = () => qc.invalidateQueries({ queryKey: ["soap-participants", roomId] });
+  const atualizar = () => qc.invalidateQueries({ queryKey: ["soap-reserva-alunos", roomId] });
   const falhou = (error: any) => toast({ title: "Não foi possível salvar", description: error?.message, variant: "destructive" });
 
   const marcar = async (id: string, valor: boolean) => {
-    const { error } = await db.from("soap_participants").update(valor ? { paciente_reserva: true } : { paciente_reserva: false, reserva_case_index: null }).eq("id", id);
+    const { error } = valor
+      ? await db.from("soap_v2_reserva_alunos").upsert({ participant_id: id, room_id: roomId, updated_at: new Date().toISOString() }, { onConflict: "participant_id", ignoreDuplicates: true })
+      : await db.from("soap_v2_reserva_alunos").delete().eq("participant_id", id);
     if (error) return falhou(error);
     atualizar();
   };
   const escolher = async (id: string, idx: string) => {
-    const { error } = await db.from("soap_participants").update({ reserva_case_index: idx === "" ? null : Number(idx) }).eq("id", id);
+    const { error } = await db.from("soap_v2_reserva_alunos").update({ case_index: idx === "" ? null : Number(idx), updated_at: new Date().toISOString() }).eq("participant_id", id);
     if (error) return falhou(error);
     atualizar();
   };
   const gravarFicha = async (idx: number, ficha: Ficha) => {
-    // Lê as fichas atuais do banco antes de mesclar: a prop pode estar velha e apagar a ficha de outro caso.
-    const { data: atual } = await db.from("soap_rooms").select("fichas_reserva").eq("id", roomId).maybeSingle();
-    const novas = { ...((atual?.fichas_reserva as Record<string, Ficha>) || fichas || {}), [String(idx)]: ficha };
-    const { error } = await db.from("soap_rooms").update({ fichas_reserva: novas }).eq("id", roomId);
+    const { error } = await db.from("soap_v2_reserva_fichas").upsert({
+      room_id: roomId, case_index: idx, respostas: ficha.respostas, revisada: ficha.revisada, titulo: ficha.titulo ?? null, gerada_em: ficha.gerada_em ?? null, updated_at: new Date().toISOString(),
+    }, { onConflict: "room_id,case_index" });
     if (error) { falhou(error); return false; }
-    qc.invalidateQueries({ queryKey: ["soap-room", roomId] });
-    qc.invalidateQueries({ queryKey: ["soap-rooms"] });
+    qc.invalidateQueries({ queryKey: ["soap-reserva-fichas", roomId] });
     return true;
   };
   const gerar = async (idx: number) => {
@@ -93,14 +107,14 @@ export default function SoapReservaPainel({ roomId, anamnesisRoomId, fichas, par
 
   if (!anamnesisRoomId) return null;
   const casos = data?.casos || [];
-  const usados = [...new Set(alunos.filter((p) => p.paciente_reserva && p.reserva_case_index !== null && p.reserva_case_index !== undefined).map((p) => Number(p.reserva_case_index)))];
+  const usados = [...new Set(alunos.filter((p) => marcados.has(p.id) && marcados.get(p.id) !== null && marcados.get(p.id) !== undefined).map((p) => Number(marcados.get(p.id))))];
 
   return (
     <Card>
       <details>
         <summary className="cursor-pointer list-none px-6 py-4">
           <span className="font-heading text-base font-medium">Paciente reserva</span>
-          <span className="ml-2 text-xs text-muted-foreground">para quem faltou à anamnese{alunos.some((p) => p.paciente_reserva) ? ` (${alunos.filter((p) => p.paciente_reserva).length} aluno(s))` : ""}</span>
+          <span className="ml-2 text-xs text-muted-foreground">para quem faltou à anamnese{alunos.some((p) => marcados.has(p.id)) ? ` (${alunos.filter((p) => marcados.has(p.id)).length} aluno(s))` : ""}</span>
         </summary>
         <CardContent className="space-y-4">
           <p className="text-xs text-muted-foreground">Marque quem faltou, escolha o paciente do sistema e revise a ficha de atendimento: ela ocupa o lugar do registro da anamnese. A rubrica e a nota são as mesmas; só a fidelidade ao registro é avaliada contra a ficha.</p>
@@ -109,16 +123,16 @@ export default function SoapReservaPainel({ roomId, anamnesisRoomId, fichas, par
               {alunos.map((p) => (
                 <li key={p.id} className="flex flex-wrap items-center gap-3 py-2">
                   <label className="flex min-w-[12rem] items-center gap-2">
-                    <input type="checkbox" checked={!!p.paciente_reserva} onChange={(e) => marcar(p.id, e.target.checked)} />
+                    <input type="checkbox" checked={marcados.has(p.id)} onChange={(e) => marcar(p.id, e.target.checked)} />
                     {p.student_name}
                   </label>
-                  {p.paciente_reserva && (
-                    <select aria-label={`Paciente reserva de ${p.student_name}`} value={p.reserva_case_index ?? ""} onChange={(e) => escolher(p.id, e.target.value)} className="h-9 rounded-md border border-input bg-background px-2 text-sm">
+                  {marcados.has(p.id) && (
+                    <select aria-label={`Paciente reserva de ${p.student_name}`} value={marcados.get(p.id) ?? ""} onChange={(e) => escolher(p.id, e.target.value)} className="h-9 rounded-md border border-input bg-background px-2 text-sm">
                       <option value="">Escolha o paciente…</option>
                       {casos.map((c) => <option key={c.idx} value={c.idx}>{c.titulo}</option>)}
                     </select>
                   )}
-                  {p.paciente_reserva && p.reserva_case_index !== null && p.reserva_case_index !== undefined && !fichas?.[String(p.reserva_case_index)]?.revisada && (
+                  {marcados.has(p.id) && marcados.get(p.id) !== null && marcados.get(p.id) !== undefined && !fichas?.[String(marcados.get(p.id))]?.revisada && (
                     <Badge variant="outline" className="border-warning/50 text-warning-ink">Ficha ainda não revisada</Badge>
                   )}
                 </li>
