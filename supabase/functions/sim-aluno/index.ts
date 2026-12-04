@@ -134,7 +134,15 @@ async function montarEstado(db: ReturnType<typeof adminClient>, sala: Row, eu: R
   const casos = new Map<number, "completo" | "resumo">();
   if (minhaAtual) {
     papeis.add(minhaAtual.assigned_role);
-    const idx = minhaAtual.case_index ?? 0;
+    // O observador acompanha o paciente da MESMA rodada: se a atribuição dele não traz o caso, vale o caso do paciente da rodada
+    // (só cair no caso 0 quando não há paciente com caso, como na sala de um único caso).
+    // O caso do paciente vence: o professor pode trocar o caso do paciente depois de gerar as rodadas, e a atribuição do observador não acompanha.
+    let idx = minhaAtual.case_index;
+    if (minhaAtual.assigned_role === "observer") {
+      const doPaciente = atribs.find((a) => a.round_id === ativa!.id && a.assigned_role === "patient" && a.case_index != null)?.case_index;
+      if (doPaciente != null) idx = doPaciente;
+    }
+    idx = idx ?? 0;
     if (minhaAtual.assigned_role === "patient") casos.set(idx, "completo");
     else if (minhaAtual.assigned_role === "observer") casos.set(idx, "resumo");
   } else if (faseMaterial) {
@@ -188,7 +196,7 @@ serve(async (req) => {
     if (typeof access_code !== "string" || access_code.trim().length < 4 || typeof email !== "string" || !email.trim()) return json({ error: "Dados incompletos" }, 400);
 
     const db = adminClient();
-    const { data: salas } = await db.from("simulation_rooms").select("*").eq("access_code", access_code.trim().toLowerCase()).limit(1);
+    const { data: salas } = await db.from("simulation_rooms").select("*").eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
     if (sala.status === "draft") return json({ ok: false, motivo: "rascunho" });

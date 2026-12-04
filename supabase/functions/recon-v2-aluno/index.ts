@@ -8,6 +8,7 @@
 // O gabarito nunca sai daqui. A prescrição fica numa tabela privada e só passa por aqui.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, forbidden } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 import { pacienteVirtualDoSoap } from "../_shared/soap-vp.ts";
 
 const corsHeaders = {
@@ -35,7 +36,7 @@ async function soapParticipanteDe(db: any, sala: any, m: { soap_participant_id?:
   let salaIds: string[] = [];
   if (sala.soap_room_id) salaIds = [sala.soap_room_id];
   else {
-    const { data: salas } = await db.from("soap_rooms").select("id").eq("user_id", sala.user_id).eq("schema_version", 2);
+    const { data: salas } = await db.from("soap_rooms").select("id").eq("user_id", sala.user_id).eq("schema_version", 2).is("deleted_at", null);
     salaIds = (salas || []).map((r: any) => r.id);
   }
   if (!salaIds.length) return null;
@@ -53,15 +54,17 @@ serve(async (req) => {
 
     const db = adminClient();
     const { data: sala } = await db.from("reconciliation_rooms")
-      .select("id, status, schema_version, title, user_id, soap_room_id").eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").maybeSingle();
+      .select("id, status, schema_version, title, user_id, soap_room_id").eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).maybeSingle();
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
     const { data: partes } = await db.from("reconciliation_participants")
-      .select("id, pair_index, pair_position, student_name, soap_participant_id").eq("room_id", sala.id).eq("participant_role", "student")
-      .eq("student_email", email.trim().toLowerCase());
-    const eu = partes?.[0];
+      .select("id, pair_index, pair_position, student_name, student_email, soap_participant_id").eq("room_id", sala.id).eq("participant_role", "student");
+    // E-mail sem diferenciar maiúsculas nem espaços (como na entrada da v1); com linhas repetidas, vale a que está em dupla.
+    const eu: any = acharAluno(partes as any[], email);
     if (!eu) return forbidden(corsHeaders);
     if (eu.pair_index < 0) return json({ error: "Você ainda não está em uma dupla. Avise o professor." }, 409);
+    // Sala encerrada: dá para ler (estado), não para enviar nem importar.
+    if (action !== "estado" && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     // Caso da dupla.
     const { data: casos } = await db.from("reconciliation_clinical_cases")
@@ -164,7 +167,12 @@ serve(async (req) => {
         const { error } = await db.from("reconciliation_responses").insert({
           room_id: sala.id, pair_index: eu.pair_index, form_id: form.id, clinical_case_id: caso.id, submitted_at: null, ...linha,
         });
-        if (error) return json({ error: error.message }, 500);
+        if (error) {
+          if ((error as any).code !== "23505") return json({ error: error.message }, 500);
+          // O parceiro enviou a BPMH no mesmo instante e a linha da dupla já existe: o que ele gravou vale e fica travado.
+          const { data: dele } = await db.from("reconciliation_responses").select("bpmh_json").eq("room_id", sala.id).eq("pair_index", eu.pair_index).maybeSingle();
+          return json({ bpmh_enviada: true, bpmh: dele?.bpmh_json ?? bpmh, prescricao });
+        }
       }
       return json({ bpmh_enviada: true, bpmh, prescricao });
     }

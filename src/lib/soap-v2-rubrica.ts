@@ -122,6 +122,9 @@ export function respostaEhSoapV2(answers: unknown): boolean {
 export type DevolutivaSoapV2 = {
   liberada: boolean;
   nota?: number | null;
+  /** Revisão por pares que o aluno recebeu (0 a 10) e a nota final 80/20; sem revisão recebida, a final é a rubrica. */
+  revisao_nota?: number | null;
+  nota_final?: number | null;
   criterios?: Record<string, any>;
   justificativas?: Record<string, string>;
   comentario?: string;

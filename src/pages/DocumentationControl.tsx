@@ -444,6 +444,8 @@ export default function DocumentationControl() {
           stageName="Documentação"
           stageType="documentacao"
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="documentation"
           pairs={pairIndicesWithResponses.map(pairIdx => {
             const pair = pairs[pairIdx] || [];
             const refResp = findBestResponse(pairIdx, referralForm?.id);

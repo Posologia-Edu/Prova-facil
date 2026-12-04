@@ -55,6 +55,8 @@ describe("nota final e revisão cruzada", () => {
     expect(parARevisar(3, [3, 0, 7])).toBe(7);
   });
   it("uma dupla sozinha, ou fora da lista, não tem quem revisar", () => {
+    expect(parARevisar(0, [0, 1, 2], new Set([0, 2]))).toBe(2); // a 1 não entregou: pula
+    expect(parARevisar(0, [0, 1, 2], new Set([0]))).toBeNull(); // ninguém mais entregou
     expect(parARevisar(0, [0])).toBeNull();
     expect(parARevisar(5, [0, 1])).toBeNull();
     expect(parARevisar(0, [-1, 0])).toBeNull();

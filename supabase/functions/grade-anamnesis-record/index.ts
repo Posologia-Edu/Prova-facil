@@ -86,7 +86,9 @@ Pontue agora e retorne o JSON.`;
     for (const [id, v] of Object.entries(parsed?.criterios || {}) as [string, any][]) {
       if (!permitidos.has(id)) continue;
       const n = v?.nota;
-      const nota = n === null && permitidos.get(id) ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
+      // Critério que a IA deixou sem nota NÃO vira 0: fica sem nota e o professor é obrigado a pontuá-lo antes de confirmar.
+      if ((n === null || n === undefined || n === "") && !permitidos.get(id)) continue;
+      const nota = (n === null || n === "") && permitidos.get(id) ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
       if (nota !== null && Number.isNaN(nota)) continue;
       out[id] = { nota, justificativa: String(v?.justificativa || "").slice(0, 400) };
     }

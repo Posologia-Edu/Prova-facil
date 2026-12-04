@@ -3,6 +3,7 @@
 // gabarito em si nunca saem daqui. O aluno se identifica com o PIN da sala e o próprio e-mail.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, roomCodeMatches, forbidden } from "../_shared/auth-guard.ts";
+import { notaDeRevisao, notaFinal } from "../_shared/nota-final.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -26,7 +27,7 @@ serve(async (req) => {
     } else {
       // Sem o id da resposta: acha o SOAP do próprio aluno pelo PIN e pelo e-mail. Sem SOAP enviado, ainda não há devolutiva.
       if (typeof access_code !== "string" || access_code.trim().length < 4) return json({ error: "Dados incompletos" }, 400);
-      const { data: sala } = await db.from("soap_rooms").select("id").eq("access_code", access_code.trim().toLowerCase()).maybeSingle();
+      const { data: sala } = await db.from("soap_rooms").select("id").eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).maybeSingle();
       if (!sala) return forbidden(corsHeaders);
       const { data: ps } = await db.from("soap_participants").select("id, student_email").eq("room_id", sala.id);
       const eu = (ps || []).find((p: any) => String(p.student_email || "").trim().toLowerCase() === email.trim().toLowerCase());
@@ -46,9 +47,22 @@ serve(async (req) => {
     if (!av || !av.confirmada || !av.liberada) return json({ liberada: false });
 
     const d: any = av.dados || {};
+
+    // Revisão por pares que este aluno RECEBEU: a avaliação do colega sobre o SOAP dele (a primeira, se houver mais de uma).
+    const { data: peers } = await db.from("soap_responses").select("answers_json, form_id")
+      .eq("room_id", resp.room_id).eq("target_participant_id", resp.participant_id).order("created_at", { ascending: true }).limit(1);
+    let revisaoNota: number | null = null;
+    if (peers?.[0]?.answers_json) {
+      const { data: formRev } = await db.from("soap_forms").select("content_json").eq("id", peers[0].form_id).maybeSingle();
+      revisaoNota = notaDeRevisao(Array.isArray(formRev?.content_json) ? formRev!.content_json : [], peers[0].answers_json as Record<string, unknown>);
+    }
+    const rubrica = resp.admin_score != null ? Number(resp.admin_score) : null;
+
     return json({
       liberada: true,
-      nota: resp.admin_score != null ? Number(resp.admin_score) : null,
+      nota: rubrica,
+      revisao_nota: revisaoNota,
+      nota_final: notaFinal(rubrica, revisaoNota),
       criterios: d.respostas || {},
       justificativas: d.justificativas || {},
       comentario: d.comentario || "",

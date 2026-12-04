@@ -64,8 +64,9 @@ export default function ReconV2Grading({ roomId, response, onSaved }: Props) {
     setRevisao(null);
     if (response.pair_index == null) return;
     (async () => {
-      const { data: rev } = await (supabase as any).from("reconciliation_v2_revisoes").select("answers_json")
-        .eq("room_id", roomId).eq("reviewed_pair", response.pair_index).not("submitted_at", "is", null).maybeSingle();
+      const { data: revs } = await (supabase as any).from("reconciliation_v2_revisoes").select("answers_json")
+        .eq("room_id", roomId).eq("reviewed_pair", response.pair_index).not("submitted_at", "is", null).order("submitted_at", { ascending: true }).limit(1);
+      const rev = revs?.[0];
       if (!rev || !vivo) return;
       const { data: f } = await supabase.from("reconciliation_forms").select("content_json").eq("room_id", roomId).eq("form_type", "peer_evaluation").limit(1).maybeSingle();
       const campos: FormField[] = Array.isArray(f?.content_json) ? (f!.content_json as any) : (reconciliationV2PeerTemplate.content_json as FormField[]);
@@ -102,6 +103,11 @@ export default function ReconV2Grading({ roomId, response, onSaved }: Props) {
   };
 
   const confirmar = async () => {
+    // Critério que ninguém pontuou (nem a IA nem você) conta 0 na nota: confirma só se for isso mesmo.
+    const semNota = RECON_V2_CRITERIOS.filter((c: any) => respostas[c.id] === undefined);
+    if (semNota.length > 0 && !window.confirm(`${semNota.length} critério(s) sem nota vão contar 0: ${semNota.map((c: any) => String(c.label).slice(0, 60)).join("; ")}.
+
+Confirmar mesmo assim?`)) return;
     setSalvando(true);
     const avaliacao: AvaliacaoReconV2 = {
       ...(dados || { respostas: {}, confirmado: false }),

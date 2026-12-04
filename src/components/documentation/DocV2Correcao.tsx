@@ -90,6 +90,11 @@ export default function DocV2Correcao({ roomId, usaPaciente, response, referenci
   };
 
   const confirmar = async () => {
+    // Na Documentação o critério sem nota sai da conta (não conta 0): avisa antes de confirmar.
+    const semNota = criterios.filter((c: any) => respostas[c.id] === undefined);
+    if (semNota.length > 0 && !window.confirm(`${semNota.length} critério(s) sem nota ficam de fora da conta (a nota é calculada só sobre os demais): ${semNota.map((c: any) => String(c.label).slice(0, 60)).join("; ")}.
+
+Confirmar mesmo assim?`)) return;
     setSalvando(true);
     const avaliacao: AvaliacaoDoc = {
       ...(dados || { respostas: {}, confirmado: false }),

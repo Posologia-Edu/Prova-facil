@@ -52,6 +52,9 @@ export default function ReconV2Revisao({ accessCode, email }: Props) {
   useEffect(() => { void carregar(); }, [carregar]);
 
   const enviar = async () => {
+    // Item em branco valeria 0 para a dupla revisada: o checklist precisa estar completo (o servidor confere de novo).
+    const faltando = (est?.formulario_revisao?.campos || []).filter((f: any) => (f.required || (f.type !== "section_header" && Number(f.max_score) > 0)) && !String(respostas[f.id] ?? "").trim());
+    if (faltando.length) { toast({ title: "Responda todos os itens do checklist", description: `Faltam ${faltando.length} item(ns).`, variant: "destructive" }); return; }
     if (!window.confirm("Enviar a revisão? Depois do envio não será possível editar.")) return;
     setEnviando(true);
     try {

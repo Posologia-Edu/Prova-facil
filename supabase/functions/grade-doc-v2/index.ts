@@ -189,7 +189,9 @@ Pontue agora e retorne o JSON.`;
       const cfg = permitidos.get(id);
       if (!cfg) continue;
       const n = v?.nota;
-      const nota = n === null && cfg.na ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
+      // Critério que a IA deixou sem nota NÃO vira 0: fica sem nota e o professor é obrigado a pontuá-lo antes de confirmar.
+      if ((n === null || n === undefined || n === "") && !cfg.na) continue;
+      const nota = (n === null || n === "") && cfg.na ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
       if (nota !== null && Number.isNaN(nota)) continue;
       notas[id] = nota;
       justificativas[id] = clip(v?.justificativa, 400);

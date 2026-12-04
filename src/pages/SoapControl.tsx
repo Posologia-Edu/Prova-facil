@@ -131,8 +131,10 @@ export default function SoapControl() {
     const partner = participants.find(
       (p) => p.pair_index === submitter.pair_index && p.id !== submitter.id,
     );
-    // If a partner is now present in the room, the pair can do peer eval — not absent anymore.
-    return !partner;
+    // O colega ausente continua cadastrado na sala (status "aguardando"): ele só deixa de ser ausente se já entrou ou já enviou o SOAP.
+    if (!partner) return true;
+    const colegaEnviou = soapResponses.some((x: any) => x.participant_id === partner.id);
+    return !colegaEnviou && partner.status === "waiting";
   });
 
   const fieldLabels = useMemo(() => {
@@ -495,17 +497,19 @@ export default function SoapControl() {
           }
 
           const adminSc = soapResp?.admin_score != null ? Number(soapResp.admin_score) : null;
-          const aiSc = soapResp?.ai_score != null ? Number(soapResp.ai_score) : null;
-          // For solo students, use AI score as peer score (teacher acts as pair)
-          const isSolo = student.pair_position === "S";
-          if (isSolo && peerScore == null && aiSc != null) {
-            peerScore = aiSc;
+          // A MESMA conta da aba Notas Finais (calculateSoapStudentGrade): "Não se aplica" fora da revisão, individual sem revisão vale só o professor
+          // no SOAP v2, e sem nota confirmada a nota final não existe (nada de sugestão da IA como nota oficial).
+          const grade = calculateSoapStudentGrade({
+            peerEvaluation: peerEval as any,
+            soapResponse: soapResp as any,
+            evaluationFields: evalFields,
+            isSolo: student.pair_position === "S",
+          });
+          if (grade.peerScore != null) peerScore = grade.peerScore;
+          const finalScore = grade.finalScore ?? 0;
+          if (grade.finalScore == null && soapResp) {
+            sections.push({ title: "Nota", items: [{ label: "Situação", value: "Pendente de confirmação pelo professor" }] });
           }
-          // Final score = média entre Professor e Pares (AI não entra no relatório); no SOAP v2, 80% professor e 20% pares
-          const finalScores = [peerScore, adminSc].filter((s): s is number => s != null);
-          const finalScore = respostaEhSoapV2(soapResp?.answers_json)
-            ? (adminSc == null ? 0 : peerScore == null ? adminSc : PESO_RUBRICA_V2 * adminSc + (1 - PESO_RUBRICA_V2) * peerScore)
-            : finalScores.length > 0 ? finalScores.reduce((a, b) => a + b, 0) / finalScores.length : 0;
 
           return {
             pairIndex: idx,
@@ -529,6 +533,8 @@ export default function SoapControl() {
             stageName="SOAP"
             stageType="soap"
             roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="soap"
             pairs={filteredPairs}
           />
         ) : null;
@@ -912,7 +918,7 @@ function TeacherPeerEvalCard({
   const [submitting, setSubmitting] = useState(false);
 
   const submitter = participants.find((p: any) => p.id === response.participant_id);
-  const absentPartner = participants.find(
+  const absentPartner = submitter && submitter.pair_index >= 0 && participants.find(
     (p: any) =>
       p.pair_index === submitter?.pair_index &&
       p.id !== submitter?.id &&

@@ -679,6 +679,12 @@ export default function SimulationJoin() {
     const conflict = allAssignments.find(
       (a: any) => a.round_id === target?.round_id && a.participant_id === newParticipantId && a.id !== assignmentId
     );
+    // Substituir sem troca apaga a resposta do aluno que sai nesta rodada: avisa antes, se ele já enviou algo.
+    if (target?.round_id && target?.participant_id && !conflict) {
+      const { count: jaEnviou } = await supabase.from("simulation_responses").select("id", { count: "exact", head: true })
+        .eq("round_id", target.round_id).eq("participant_id", target.participant_id);
+      if ((jaEnviou || 0) > 0 && !window.confirm("O aluno que está saindo já enviou uma resposta nesta rodada. Substituir APAGA essa resposta (e o registro pontuado, se houver). Continuar?")) return;
+    }
     const { error } = await supabase.rpc("swap_simulation_assignment" as any, {
       _assignment_id: assignmentId,
       _new_participant_id: newParticipantId,
@@ -970,10 +976,14 @@ export default function SimulationJoin() {
   // Save rounds to DB
   const generateRoundsForRoom = async () => {
     if (!room || localRounds.length === 0) return;
+    // Gerar de novo apaga as rodadas existentes. Se alguma já começou ou terminou, isso leva junto as respostas e o registro pontuado.
+    const comAndamento = allRounds.filter((r: any) => r.status !== "pending").length;
+    if (comAndamento > 0 && !window.confirm(`${comAndamento} rodada(s) já começaram ou terminaram. Gerar de novo APAGA essas rodadas, as respostas dos alunos e os registros já pontuados. Continuar?`)) return;
     setGeneratingRounds(true);
     try {
       // Clear any existing rounds first
       const existingRoundIds = allRounds.map((r: any) => r.id);
+      let falhas = 0;
       if (existingRoundIds.length > 0) {
         await supabase.from("simulation_round_assignments").delete().in("round_id", existingRoundIds);
         await supabase.from("simulation_rounds").delete().in("id", existingRoundIds);
@@ -989,7 +999,7 @@ export default function SimulationJoin() {
           })
           .select()
           .single();
-        if (roundError) continue;
+        if (roundError || !roundData) { falhas++; continue; }
 
         const assignments = round.assignments.map((a: any) => ({
           round_id: roundData.id,
@@ -998,7 +1008,14 @@ export default function SimulationJoin() {
           pair_index: a.pairIndex,
           case_index: a.caseIndex ?? null,
         }));
-        await supabase.from("simulation_round_assignments").insert(assignments);
+        const { error: assignError } = await supabase.from("simulation_round_assignments").insert(assignments);
+        if (assignError) falhas++;
+      }
+
+      if (falhas > 0) {
+        // Não anuncia sucesso: faltam rodadas ou papéis. Mantém a tela de distribuição para tentar de novo.
+        toast({ title: "Nem todas as rodadas foram geradas", description: `${falhas} falha(s) ao gravar. Recarregue a página, confira as rodadas e gere de novo.`, variant: "destructive" });
+        return;
       }
 
       if (room.status === "draft") {
@@ -1993,7 +2010,9 @@ export default function SimulationJoin() {
             ) : (
               <>
                 {assignment?.assigned_role === "observer" && (() => {
-                  const observedCase = clinicalCases[assignment?.case_index ?? 0];
+                  // O observador acompanha o paciente da mesma rodada: o caso vem do paciente quando a atribuição dele não traz o caso.
+                  const casoDaRodada = allAssignments.find((a: any) => a.round_id === assignment?.round_id && a.assigned_role === "patient" && a.case_index != null)?.case_index ?? assignment?.case_index ?? 0;
+                  const observedCase = clinicalCases[casoDaRodada];
                   return observedCase ? <ObserverScriptSummary caseItem={observedCase} /> : null;
                 })()}
                 <FormRenderer
@@ -2040,7 +2059,7 @@ export default function SimulationJoin() {
                           variant="outline"
                           onClick={() => reopenRound(round)}
                           className="gap-1"
-                          title="Reabrir esta rodada para que alunos possam enviar/editar o formulário"
+                          title="Reabrir esta rodada para que quem ainda não enviou possa enviar o formulário (quem já enviou não edita)"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                           Reabrir rodada

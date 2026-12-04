@@ -89,10 +89,17 @@ export function notaDoRegistro(response: { score?: number | null; answers_json?:
 /**
  * Nota da rodada: 70% da média (professor, observador) + 30% do registro. Sem a nota do registro, vale só a média
  * (marcada como parcial). Os dois primeiros são null quando o formulário não foi enviado.
+ *
+ * `registroAusente`: a rodada já terminou, a sala tem o formulário de registro e o aluno NÃO enviou o registro. Aí o registro vale 0
+ * (a nota fica em 70% da média). Sem essa regra, quem não entrega o registro sairia com nota maior do que quem entrega um registro fraco.
+ * Registro enviado e ainda não pontuado continua parcial. Sem nenhuma avaliação na rodada (aluno ausente), a regra não se aplica.
  */
-export function notaDaRodada(prof: number | null, obs: number | null, registro: number | null): { nota: number; comRegistro: boolean } {
+export function notaDaRodada(prof: number | null, obs: number | null, registro: number | null, registroAusente = false): { nota: number; comRegistro: boolean; registroZerado: boolean } {
   const disponiveis = [prof, obs].filter((n): n is number => n != null);
   const media = disponiveis.length > 0 ? disponiveis.reduce((a, b) => a + b, 0) / disponiveis.length : 0;
-  if (registro == null) return { nota: media, comRegistro: false };
-  return { nota: (1 - PESO_REGISTRO) * media + PESO_REGISTRO * registro, comRegistro: true };
+  if (registro == null && registroAusente && disponiveis.length > 0) {
+    return { nota: (1 - PESO_REGISTRO) * media, comRegistro: true, registroZerado: true };
+  }
+  if (registro == null) return { nota: media, comRegistro: false, registroZerado: false };
+  return { nota: (1 - PESO_REGISTRO) * media + PESO_REGISTRO * registro, comRegistro: true, registroZerado: false };
 }

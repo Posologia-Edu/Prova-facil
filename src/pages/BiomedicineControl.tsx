@@ -166,6 +166,8 @@ export default function BiomedicineControl() {
           stageType="area"
           stageLabel={`Biomedicina - ${moduleLabel[mt]}`}
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="biomedicine"
           pairs={(() => {
             const seen = new Set<number>();
             return responses

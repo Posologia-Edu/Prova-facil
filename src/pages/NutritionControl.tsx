@@ -119,6 +119,8 @@ export default function NutritionControl() {
           stageType="area"
           stageLabel={`Nutrição - ${nutritionModuleLabel[mt]}`}
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="nutrition"
           pairs={(() => {
             const seen = new Set<number>();
             return responses

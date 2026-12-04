@@ -17,6 +17,8 @@ import { ArrowLeft, Users, FileText, BarChart3, Bot, CheckCircle, Loader2, Chevr
 import { SimulationReportGenerator, type PairReport } from "@/components/SimulationReportGenerator";
 import { ModuleControlHeader } from "@/components/simulation/ModuleControlHeader";
 import { Pill } from "lucide-react";
+import { computeFormScore } from "@/components/forms/types";
+import { notaFinalReconV2 } from "@/lib/recon-v2-nota";
 import ReconV2Painel from "@/components/reconciliation/ReconV2Painel";
 import ReconV2Grading from "@/components/reconciliation/ReconV2Grading";
 import ReconV2Lote from "@/components/reconciliation/ReconV2Lote";
@@ -93,6 +95,16 @@ export default function ReconciliationControl() {
       return data as any[];
     },
     enabled: !!roomId,
+  });
+
+  // Revisões cruzadas enviadas (v2): entram na nota final de cada dupla (20%).
+  const { data: revisoesV2 = [] } = useQuery({
+    queryKey: ["reconciliation-v2-revisoes-nota", roomId],
+    queryFn: async () => {
+      const { data } = await (supabase as any).from("reconciliation_v2_revisoes").select("reviewed_pair, answers_json").eq("room_id", roomId!).not("submitted_at", "is", null).order("submitted_at", { ascending: true });
+      return (data || []) as any[];
+    },
+    enabled: !!roomId && isV2,
   });
 
   const { data: clinicalCases = [] } = useQuery({
@@ -270,6 +282,8 @@ export default function ReconciliationControl() {
           stageName="Reconciliação"
           stageType="reconciliacao"
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="reconciliation"
           pairs={(() => {
             const seen = new Set<number>();
             return responses.filter(r => {
@@ -288,6 +302,7 @@ export default function ReconciliationControl() {
 
               const sections = [
                 { title: "Respostas da Reconciliação", items: answerItems },
+                ...(resp.admin_score == null ? [{ title: "Nota", items: [{ label: "Situação", value: "Pendente de confirmação pelo professor" }] }] : []),
               ];
 
               let aiFeedbackText: string | null = null;
@@ -308,7 +323,17 @@ export default function ReconciliationControl() {
               return {
                 pairIndex: resp.pair_index,
                 students: pair.map((p: any) => ({ name: p.student_name, email: p.student_email || undefined })),
-                score: Number(resp.admin_score ?? resp.ai_score ?? 0),
+                // Só a nota que o professor lançou/confirmou (a sugestão da IA não vale como nota oficial). Na v2, 80% rubrica + 20% revisão recebida.
+                score: (() => {
+                  if (resp.admin_score == null) return 0;
+                  if (!isV2) return Number(resp.admin_score);
+                  const peerForm = forms.find((f: any) => f.form_type === "peer_evaluation");
+                  const campos: any[] = Array.isArray(peerForm?.content_json) ? peerForm.content_json : [];
+                  const max = campos.reduce((s, c) => s + (c.type === "section_header" ? 0 : c.max_score || 0), 0);
+                  const rev = revisoesV2.find((r: any) => r.reviewed_pair === resp.pair_index);
+                  const revNota = rev?.answers_json && max > 0 ? (computeFormScore(campos, rev.answers_json) / max) * 10 : null;
+                  return notaFinalReconV2(Number(resp.admin_score), revNota) ?? 0;
+                })(),
                 maxScore: 10,
                 details: [],
                 sections,

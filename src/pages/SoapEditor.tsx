@@ -23,6 +23,7 @@ import FormBuilder from "@/components/forms/FormBuilder";
 import type { FormField } from "@/components/forms/types";
 import FormTemplateDialog, { SaveAsTemplateDialog } from "@/components/forms/FormTemplateDialog";
 import ModuleHelpGuide from "@/components/ModuleHelpGuide";
+import { emailJaNaSala, emailValido, separarImportaveis, resumoImportacao } from "@/lib/aluno-email";
 
 // FormField type imported from @/components/forms/types
 
@@ -144,10 +145,13 @@ export default function SoapEditor() {
   // Add participant
   const addParticipant = async () => {
     if (!newName.trim()) return;
+    if (newEmail.trim() && !emailValido(newEmail)) { toast({ title: "E-mail inválido", variant: "destructive" }); return; }
+    if (emailJaNaSala(participants as any[], newEmail)) { toast({ title: "Esse e-mail já está na sala", description: "Dois alunos com o mesmo e-mail não conseguem entrar cada um como ele mesmo.", variant: "destructive" }); return; }
+    if (!newEmail.trim()) toast({ title: "Aluno sem e-mail", description: "Ele só consegue entrar depois que você preencher o e-mail." });
     const { error } = await supabase.from("soap_participants").insert({
       room_id: roomId!,
       student_name: newName.trim(),
-      student_email: newEmail.trim(),
+      student_email: newEmail.trim().toLowerCase(),
     });
     if (error) { toast({ title: "Erro", description: error.message, variant: "destructive" }); return; }
     setNewName("");
@@ -176,22 +180,38 @@ export default function SoapEditor() {
     const existingAnamIds = new Set(
       participants.map((p: any) => p.anamnesis_participant_id).filter(Boolean)
     );
-    const toInsert = students.filter((p) => !existingAnamIds.has(p.id));
+    const separados = separarImportaveis(students.filter((p) => !existingAnamIds.has(p.id)), participants as any[]);
+    const toInsert = separados.novos;
     if (!toInsert.length) {
       toast({ title: "Nada a importar", description: "Todos os alunos desta sala já foram importados." });
       if (!keepOpen) setImportDialogOpen(false);
       return;
     }
+    // SOAP v2: quem entra depois também leva a dupla da anamnese (só duplas completas A+B), para a revisão por pares funcionar.
+    // Não ocupa um número de dupla que já pertence a outros alunos da sala.
+    const porDupla = new Map<number, any[]>();
+    students.forEach((p: any) => { if (p.pair_index >= 0) porDupla.set(p.pair_index, [...(porDupla.get(p.pair_index) || []), p]); });
+    const duplaCompleta = (idx: number) => { const g = porDupla.get(idx) || []; return g.length === 2 && g.some((x) => x.pair_position === "A") && g.some((x) => x.pair_position === "B"); };
+    const podeTerDupla = (p: any) => {
+      if ((room as any)?.schema_version !== 2 || !(p.pair_position === "A" || p.pair_position === "B") || !duplaCompleta(p.pair_index)) return false;
+      const membros = new Set((porDupla.get(p.pair_index) || []).map((x: any) => x.id));
+      // O outro membro da dupla precisa entrar junto agora, ou já estar na sala nesta mesma dupla: sem isso a dupla sairia pela metade.
+      const parceiro = (porDupla.get(p.pair_index) || []).find((x: any) => x.id !== p.id);
+      const parceiroPresente = !!parceiro && (toInsert.some((x) => x.id === parceiro.id) || (participants as any[]).some((x: any) => x.anamnesis_participant_id === parceiro.id && x.pair_index === p.pair_index));
+      if (!parceiroPresente) return false;
+      return !(participants as any[]).some((x: any) => x.pair_index === p.pair_index && !membros.has(x.anamnesis_participant_id));
+    };
     const inserts = toInsert.map((p) => ({
       room_id: roomId!,
       student_name: p.student_name,
-      student_email: p.student_email || "",
+      student_email: (p.student_email || "").trim().toLowerCase(),
       anamnesis_participant_id: p.id,
       participant_role: "student",
+      ...(podeTerDupla(p) ? { pair_index: p.pair_index, pair_position: p.pair_position } : {}),
     }));
     const { error: insertErr } = await supabase.from("soap_participants").insert(inserts as any);
     if (insertErr) { toast({ title: "Erro", description: insertErr.message, variant: "destructive" }); return; }
-    toast({ title: "Importado", description: `${toInsert.length} aluno(s) importado(s).` });
+    toast({ title: "Importado", description: resumoImportacao(toInsert.length, separados) });
     if (!keepOpen) setImportDialogOpen(false);
     refetchParticipants();
   };
@@ -228,7 +248,10 @@ export default function SoapEditor() {
   const [editingParticipant, setEditingParticipant] = useState<{ id: string; name: string; email: string } | null>(null);
 
   const updateParticipant = async (id: string, name: string, email: string) => {
-    await supabase.from("soap_participants").update({ student_name: name, student_email: email } as any).eq("id", id);
+    if (email.trim() && !emailValido(email)) { toast({ title: "E-mail inválido", variant: "destructive" }); return; }
+    if (emailJaNaSala((participants as any[]).filter((p) => p.id !== id), email)) { toast({ title: "Esse e-mail já está na sala", description: "Dois alunos com o mesmo e-mail não conseguem entrar cada um como ele mesmo.", variant: "destructive" }); return; }
+    const { error } = await supabase.from("soap_participants").update({ student_name: name, student_email: email.trim().toLowerCase() } as any).eq("id", id);
+    if (error) { toast({ title: "Erro ao atualizar", description: error.message, variant: "destructive" }); return; }
     refetchParticipants();
     toast({ title: "Aluno atualizado" });
   };

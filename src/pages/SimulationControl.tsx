@@ -471,10 +471,13 @@ export default function SimulationControl() {
       const profScore = profResponse?.score || 0;
       const obsScore = obsResponse?.score || 0;
       const registroScore = notaDoRegistro(anamnesisResponse);
-      const { nota: totalScore, comRegistro } = notaDaRodada(
+      // Rodada encerrada, a sala tem o formulário de registro e o aluno não enviou nada: o registro vale 0.
+      const registroAusente = !!anamnesisForm && !anamnesisResponse?.submitted_at;
+      const { nota: totalScore, comRegistro, registroZerado } = notaDaRodada(
         profResponse?.score != null ? profScore : null,
         obsResponse?.score != null ? obsScore : null,
         registroScore,
+        registroAusente,
       );
 
       return {
@@ -486,6 +489,7 @@ export default function SimulationControl() {
         obsScore,
         registroScore,
         comRegistro,
+        registroZerado,
         caseIndex: patientAssign?.case_index ?? 0,
         totalScore,
         profFeedback: (profResponse?.answers_json as any)?._feedback || null,
@@ -585,6 +589,8 @@ export default function SimulationControl() {
             stageName="Anamnese"
             stageType="anamnese"
             roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="simulation"
             pairs={analyticsData.studentSummaries.map((s, idx) => {
               const student = students.find(st => st.student_name === s.name);
               const studentRounds = analyticsData.roundAnalytics.filter(ra => ra.professionalName === s.name);
@@ -594,7 +600,7 @@ export default function SimulationControl() {
                   { label: "Nota do Professor", value: ra.profScore.toFixed(1), score: `${ra.profScore.toFixed(1)}/10` },
                   { label: "Nota do Observador", value: ra.obsScore.toFixed(1), score: `${ra.obsScore.toFixed(1)}/10` },
                   ...(ra.registroScore != null ? [{ label: "Nota do Registro Escrito", value: ra.registroScore.toFixed(1), score: `${ra.registroScore.toFixed(1)}/10` }] : []),
-                  { label: ra.comRegistro ? "Nota da Rodada (70% avaliações + 30% registro)" : "Média da Rodada (registro ainda não pontuado)", value: ra.totalScore.toFixed(1), score: `${ra.totalScore.toFixed(1)}/10` },
+                  { label: ra.registroZerado ? "Nota da Rodada (70% avaliações; registro não enviado vale 0)" : ra.comRegistro ? "Nota da Rodada (70% avaliações + 30% registro)" : "Média da Rodada (registro ainda não pontuado)", value: ra.totalScore.toFixed(1), score: `${ra.totalScore.toFixed(1)}/10` },
                 ];
                 if (ra.profFeedback) items.push({ label: "Feedback do Professor", value: ra.profFeedback });
                 if (ra.obsFeedback) items.push({ label: "Feedback do Observador", value: ra.obsFeedback });
@@ -964,6 +970,7 @@ export default function SimulationControl() {
                           </StatusBadge>
                           <span className="font-mono font-medium">{ra.totalScore.toFixed(1)}/10</span>
                           {ra.anamnesisResponse && !ra.comRegistro && <StatusBadge tone="warn">registro a pontuar</StatusBadge>}
+                          {ra.registroZerado && <StatusBadge tone="bad">registro não enviado (vale 0)</StatusBadge>}
                         </div>
                       </AccordionTrigger>
                       <AccordionContent className="space-y-4">

@@ -1,6 +1,21 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { Resend } from "https://esm.sh/resend@4.0.0";
-import { getUserId, unauthorized } from "../_shared/auth-guard.ts";
+import { adminClient, forbidden, getUserId, ownsRoom, unauthorized } from "../_shared/auth-guard.ts";
+
+// Tipo de sala -> tabelas. Só estas salas podem enviar relatório, e só para participantes delas.
+const SALAS: Record<string, { sala: string; participantes: string }> = {
+  simulation: { sala: "simulation_rooms", participantes: "simulation_participants" },
+  soap: { sala: "soap_rooms", participantes: "soap_participants" },
+  reconciliation: { sala: "reconciliation_rooms", participantes: "reconciliation_participants" },
+  documentation: { sala: "documentation_rooms", participantes: "documentation_participants" },
+  biomedicine: { sala: "biomedicine_rooms", participantes: "biomedicine_participants" },
+  dentistry: { sala: "dentistry_rooms", participantes: "dentistry_participants" },
+  medicine: { sala: "medicine_rooms", participantes: "medicine_participants" },
+  nursing: { sala: "nursing_rooms", participantes: "nursing_participants" },
+  nutrition: { sala: "nutrition_rooms", participantes: "nutrition_participants" },
+  physiotherapy: { sala: "physiotherapy_rooms", participantes: "physiotherapy_participants" },
+};
+const MAX_PDF_BASE64 = 8_000_000; // ~6 MB de PDF
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -31,7 +46,11 @@ serve(async (req) => {
     }
     const resend = new Resend(RESEND_API_KEY);
 
-    const { emails, pdfBase64, fileName, roomTitle, stageName, studentNames } = await req.json();
+    const { emails, pdfBase64, fileName, roomTitle, stageName, studentNames, roomId, roomKind } = await req.json();
+
+    // A sala tem que ser do usuário que chama, e os e-mails só podem ser de participantes dela (sem isso a função seria um relé de e-mail).
+    const tabelas = typeof roomKind === "string" ? SALAS[roomKind] : undefined;
+    if (!tabelas || typeof roomId !== "string" || !(await ownsRoom(tabelas.sala, roomId, userId))) return forbidden(corsHeaders);
 
     if (!emails || !Array.isArray(emails) || emails.length === 0) {
       return new Response(JSON.stringify({ error: "No emails provided" }), {
@@ -44,6 +63,12 @@ serve(async (req) => {
         status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+
+    if (typeof pdfBase64 !== "string" || pdfBase64.length > MAX_PDF_BASE64) {
+      return new Response(JSON.stringify({ error: "PDF grande demais" }), { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+    const { data: partes } = await adminClient().from(tabelas.participantes).select("student_email").eq("room_id", roomId);
+    const validos = new Set((partes || []).map((p: any) => String(p.student_email || "").trim().toLowerCase()).filter(Boolean));
 
     const namesText = Array.isArray(studentNames) && studentNames.length > 0 ? studentNames.join(" e ") : "Aluno(a)";
     const safeStageName = escapeHtml(stageName || "Simulação");
@@ -67,6 +92,10 @@ serve(async (req) => {
 
     const results = [];
     for (const email of emails) {
+      if (!validos.has(String(email || "").trim().toLowerCase())) {
+        results.push({ email, success: false, error: "e-mail não é de participante da sala" });
+        continue;
+      }
       try {
         const { data, error } = await resend.emails.send({
           from: FROM_EMAIL,

@@ -166,6 +166,8 @@ export default function MedicineControl() {
           stageType="area"
           stageLabel={`Medicina - ${moduleLabel[mt]}`}
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="medicine"
           pairs={(() => {
             const seen = new Set<number>();
             return responses

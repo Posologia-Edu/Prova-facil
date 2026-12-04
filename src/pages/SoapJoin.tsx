@@ -172,7 +172,7 @@ export default function SoapJoin() {
     if (r.soapEnviado) {
       setSubmittedSoap(true);
       // Solo students skip peer evaluation
-      if (me.pair_position === "S") setPhase("done");
+      if (me.pair_position === "S" || me.pair_index < 0) setPhase("done");
       else aplicarFasePar(r.fasePar, r.respostasParceiro);
     } else {
       setPhase("soap");
@@ -210,7 +210,7 @@ export default function SoapJoin() {
   useEffect(() => {
     if (submittedSoap && room && participant && phase === "login") {
       // Solo students skip peer evaluation
-      if (participant.pair_position === "S") {
+      if (participant.pair_position === "S" || participant.pair_index < 0) {
         setPhase("done");
       } else {
         checkPartnerAndPeerStatus(room.id, participant);
@@ -220,7 +220,7 @@ export default function SoapJoin() {
 
   // Realtime polling for partner status (not needed for solo students)
   useEffect(() => {
-    if (phase !== "waiting_peer" || !room || !participant || participant.pair_position === "S") return;
+    if (phase !== "waiting_peer" || !room || !participant || participant.pair_position === "S" || participant.pair_index < 0) return;
     const interval = setInterval(async () => {
       await checkPartnerAndPeerStatus(room.id, participant);
     }, 5000);
@@ -233,9 +233,10 @@ export default function SoapJoin() {
     if (submittingSoap) return;
     setSubmittingSoap(true);
     try {
-      const isSolo = participant.pair_position === "S";
       const r = await chamarSoap({ action: "enviar_soap", access_code: pin.trim().toLowerCase(), email: email.trim().toLowerCase(), answers: soapAnswers });
       const partnerAbsent = !!r.partner_absent;
+      // O servidor decide: "S" ou sem dupla (pair_index < 0) é individual.
+      const isSolo = !!r.solo || participant.pair_position === "S" || participant.pair_index < 0;
       setSubmittedSoap(true);
       await soapDraft.clearDraft();
       toast(r.ja_enviado ? { title: "SOAP já enviado", description: "Seu SOAP já havia sido registrado." } : { title: "SOAP enviado!" });
@@ -482,7 +483,7 @@ export default function SoapJoin() {
             <p className="text-muted-foreground">
               Seu SOAP foi enviado. Como seu colega de dupla não compareceu, o professor fará a avaliação no lugar dele. Obrigado!
             </p>
-          ) : participant?.pair_position === "S" ? (
+          ) : participant?.pair_position === "S" || (participant?.pair_index ?? 0) < 0 ? (
             <p className="text-muted-foreground">Seu SOAP foi enviado. Obrigado!</p>
           ) : (
             <p className="text-muted-foreground">Você enviou seu formulário SOAP e a avaliação do colega. Obrigado!</p>

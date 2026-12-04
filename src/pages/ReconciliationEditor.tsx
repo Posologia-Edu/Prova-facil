@@ -25,6 +25,7 @@ import FormBuilder from "@/components/forms/FormBuilder";
 import type { FormField } from "@/components/forms/types";
 import FormTemplateDialog, { SaveAsTemplateDialog } from "@/components/forms/FormTemplateDialog";
 import ModuleHelpGuide from "@/components/ModuleHelpGuide";
+import { emailJaNaSala, emailValido, separarImportaveis, resumoImportacao } from "@/lib/aluno-email";
 
 // FormField type imported from @/components/forms/types
 
@@ -91,7 +92,7 @@ export default function ReconciliationEditor() {
     queryFn: async () => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return [];
-      const { data } = await supabase.from("soap_rooms").select("id, title, access_code").eq("user_id", session.user.id).order("created_at", { ascending: false });
+      const { data } = await supabase.from("soap_rooms").select("id, title, access_code").eq("user_id", session.user.id).is("deleted_at", null).order("created_at", { ascending: false });
       return data || [];
     },
   });
@@ -150,10 +151,13 @@ export default function ReconciliationEditor() {
 
   const addParticipant = async () => {
     if (!newName.trim()) return;
+    if (newEmail.trim() && !emailValido(newEmail)) { toast({ title: "E-mail inválido", variant: "destructive" }); return; }
+    if (emailJaNaSala(participants as any[], newEmail)) { toast({ title: "Esse e-mail já está na sala", description: "Dois alunos com o mesmo e-mail não conseguem entrar cada um como ele mesmo.", variant: "destructive" }); return; }
+    if (!newEmail.trim()) toast({ title: "Aluno sem e-mail", description: "Ele só consegue entrar depois que você preencher o e-mail." });
     const { error } = await supabase.from("reconciliation_participants").insert({
       room_id: roomId!,
       student_name: newName.trim(),
-      student_email: newEmail.trim(),
+      student_email: newEmail.trim().toLowerCase(),
       pair_index: -1,
       pair_position: "X",
       participant_role: "student",
@@ -193,10 +197,14 @@ export default function ReconciliationEditor() {
       return;
     }
 
-    const inserts = soapParticipants.map(sp => ({
+    // Não duplica quem já está na sala (mesmo vínculo com o SOAP ou mesmo e-mail) e avisa de quem está sem e-mail.
+    const jaVinculados = new Set((participants as any[]).map((p) => p.soap_participant_id).filter(Boolean));
+    const separados = separarImportaveis(soapParticipants.filter((sp: any) => !jaVinculados.has(sp.id)), participants as any[]);
+    if (!separados.novos.length) { toast({ title: "Nada a importar", description: "Os alunos desta sala SOAP já estão aqui." }); return; }
+    const inserts = separados.novos.map(sp => ({
       room_id: roomId!,
       student_name: sp.student_name,
-      student_email: sp.student_email,
+      student_email: (sp.student_email || "").trim().toLowerCase(),
       pair_index: -1,
       pair_position: "X",
       soap_participant_id: sp.id,
@@ -209,7 +217,7 @@ export default function ReconciliationEditor() {
       return;
     }
 
-    toast({ title: "Importado", description: `${inserts.length} alunos importados do SOAP. Forme as duplas manualmente.` });
+    toast({ title: "Importado do SOAP", description: resumoImportacao(inserts.length, separados) + " Forme as duplas manualmente." });
     refetchParticipants();
   };
 
@@ -397,7 +405,10 @@ export default function ReconciliationEditor() {
   const [editingParticipant, setEditingParticipant] = useState<{ id: string; name: string; email: string } | null>(null);
 
   const updateParticipant = async (id: string, name: string, email: string) => {
-    await supabase.from("reconciliation_participants").update({ student_name: name, student_email: email } as any).eq("id", id);
+    if (email.trim() && !emailValido(email)) { toast({ title: "E-mail inválido", variant: "destructive" }); return; }
+    if (emailJaNaSala((participants as any[]).filter((p) => p.id !== id), email)) { toast({ title: "Esse e-mail já está na sala", description: "Dois alunos com o mesmo e-mail não conseguem entrar cada um como ele mesmo.", variant: "destructive" }); return; }
+    const { error } = await supabase.from("reconciliation_participants").update({ student_name: name, student_email: email.trim().toLowerCase() } as any).eq("id", id);
+    if (error) { toast({ title: "Erro ao atualizar", description: error.message, variant: "destructive" }); return; }
     refetchParticipants();
     toast({ title: "Aluno atualizado" });
   };

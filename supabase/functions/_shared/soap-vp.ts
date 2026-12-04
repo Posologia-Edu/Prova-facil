@@ -8,6 +8,29 @@ const norm = (s: unknown) =>
 
 export type PacienteDoSoap = { vpId: string | null; nome: string | null };
 
+/**
+ * O REGISTRO da anamnese do aluno: a última resposta enviada de um formulário de registro (anamnesis ou standard).
+ * Ignora as fichas de observador, de colega e do professor, que o mesmo aluno também envia em outras rodadas.
+ */
+export async function registroDaAnamnese(db: any, anamPid: string, simRoomId: string): Promise<{ form_id: string; answers_json: any; round_id: string } | null> {
+  const { data: forms } = await db.from("simulation_forms").select("id").eq("room_id", simRoomId).in("form_type", ["anamnesis", "standard"]);
+  const ids = (forms || []).map((f: any) => f.id);
+  if (!ids.length) return null;
+  const { data: rs } = await db.from("simulation_responses").select("form_id, answers_json, round_id")
+    .eq("participant_id", anamPid).in("form_id", ids).not("submitted_at", "is", null).order("submitted_at", { ascending: false }).limit(1);
+  return rs?.[0] || null;
+}
+
+/**
+ * Índice do caso que o aluno atendeu naquela rodada: o do paciente da dupla; no modo individual, o da própria atribuição.
+ * Sem esse dado, só vale o caso 0 se a sala tem um único caso. Nunca chuta o caso 0 entre vários.
+ */
+export function indiceDoCaso(prof: any, pac: any, totalDeCasos: number): number | null {
+  const idx = pac?.case_index ?? prof?.case_index ?? null;
+  if (idx !== null && idx !== undefined) return Number(idx);
+  return totalDeCasos === 1 ? 0 : null;
+}
+
 export async function pacienteVirtualDoSoap(db: any, soapParticipantId: string | null | undefined, ownerId: string | null | undefined): Promise<PacienteDoSoap> {
   const vazio: PacienteDoSoap = { vpId: null, nome: null };
   if (!soapParticipantId || !ownerId) return vazio;
@@ -29,10 +52,10 @@ export async function pacienteVirtualDoSoap(db: any, soapParticipantId: string |
 
   const { data: part } = await db.from("simulation_participants").select("room_id").eq("id", anamPid).maybeSingle();
   const simRoomId: string | null = part?.room_id || null;
-  const { data: rs } = await db.from("simulation_responses").select("round_id")
-    .eq("participant_id", anamPid).not("submitted_at", "is", null).order("submitted_at", { ascending: false }).limit(1);
-  const roundId: string | null = rs?.[0]?.round_id || null;
-  if (!roundId || !simRoomId) return vazio;
+  if (!simRoomId) return vazio;
+  const registro = await registroDaAnamnese(db, anamPid, simRoomId);
+  const roundId: string | null = registro?.round_id || null;
+  if (!roundId) return vazio;
 
   const { data: ass } = await db.from("simulation_round_assignments")
     .select("participant_id, assigned_role, pair_index, case_index").eq("round_id", roundId);
@@ -41,7 +64,8 @@ export async function pacienteVirtualDoSoap(db: any, soapParticipantId: string |
   const { data: ps } = await db.from("simulation_forms").select("content_json")
     .eq("room_id", simRoomId).eq("form_type", "patient_script").limit(1);
   const cases = (ps?.[0]?.content_json as any)?.[0]?.cases;
-  const caso = Array.isArray(cases) && cases.length ? cases[pac?.case_index ?? 0] || null : null;
+  const idxCaso = Array.isArray(cases) && cases.length ? indiceDoCaso(prof, pac, cases.length) : null;
+  const caso = idxCaso === null ? null : cases[idxCaso] || null;
   if (!caso) return vazio;
 
   if (caso.source_vp_id) {

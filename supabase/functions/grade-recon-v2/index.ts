@@ -216,7 +216,9 @@ Pontue agora e retorne o JSON.`;
     for (const [id, v] of Object.entries(parsed?.criterios || {}) as [string, any][]) {
       if (!permitidos.has(id)) continue;
       const n = v?.nota;
-      const nota = n === null && permitidos.get(id) ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
+      // Critério que a IA deixou sem nota NÃO vira 0: fica sem nota e o professor é obrigado a pontuá-lo antes de confirmar.
+      if ((n === null || n === undefined || n === "") && !permitidos.get(id)) continue;
+      const nota = (n === null || n === "") && permitidos.get(id) ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
       if (nota !== null && Number.isNaN(nota)) continue;
       notas[id] = nota;
       justificativas[id] = clip(v?.justificativa, 400);
@@ -274,7 +276,8 @@ Pontue agora e retorne o JSON.`;
       response_id, room_id: resp.room_id, dados: avaliacao, confirmada: false, liberada: false, updated_at: new Date().toISOString(),
     }, { onConflict: "response_id" });
     if (privErr) return json({ error: `Não foi possível salvar a sugestão: ${privErr.message}` }, 500);
-    await db.from("reconciliation_responses").update({ ai_score: sugerida, ai_feedback_json: { rubric_version: "recon_v2" } }).eq("id", response_id);
+    // Corrigir de novo desfaz a confirmação: a nota oficial (admin_score) também sai até o professor confirmar a nova sugestão.
+    await db.from("reconciliation_responses").update({ ai_score: sugerida, admin_score: null, ai_feedback_json: { rubric_version: "recon_v2" } }).eq("id", response_id);
 
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {

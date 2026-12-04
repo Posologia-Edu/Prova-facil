@@ -19,6 +19,7 @@ import EditableRoomTitle from "@/components/EditableRoomTitle";
 import SimulationRoomCard from "@/components/SimulationRoomCard";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ClipboardList as RoomIcon } from "lucide-react";
+import { duplicarSalaSoap } from "@/lib/duplicar-sala";
 
 export default function SoapRooms() {
   const navigate = useNavigate();
@@ -247,25 +248,10 @@ export default function SoapRooms() {
     mutationFn: async (roomId: string) => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Not authenticated");
-      const original = rooms?.find(r => r.id === roomId);
+      const original = rooms?.find((r: any) => r.id === roomId);
       if (!original) throw new Error("Room not found");
-      const { data: newRoom, error } = await supabase.from("soap_rooms").insert({
-        user_id: session.user.id,
-        title: `${original.title} (cópia)`,
-        description: original.description,
-        anamnesis_room_id: original.anamnesis_room_id,
-        ...((original as any).schema_version === 2 ? { schema_version: 2 } : {}),
-      } as any).select().single();
-      if (error) throw error;
-      const { data: forms } = await supabase.from("soap_forms").select("*").eq("room_id", roomId);
-      if (forms?.length) {
-        await supabase.from("soap_forms").insert(forms.map(f => ({ room_id: newRoom.id, title: f.title, form_type: f.form_type, content_json: f.content_json })));
-      }
-      const { data: participants } = await supabase.from("soap_participants").select("*").eq("room_id", roomId);
-      if (participants?.length) {
-        await supabase.from("soap_participants").insert(participants.map(p => ({ room_id: newRoom.id, student_name: p.student_name, student_email: p.student_email, pair_index: p.pair_index, pair_position: p.pair_position, participant_role: p.participant_role })));
-      }
-      return newRoom;
+      // Mesma cópia do hub de Simulações (lib/duplicar-sala): leva a versão, o dossiê, as tabelas privadas e os vínculos dos alunos.
+      return await duplicarSalaSoap(original, session.user.id);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["soap-rooms"] });

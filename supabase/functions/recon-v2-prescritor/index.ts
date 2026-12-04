@@ -5,6 +5,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { adminClient, forbidden } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -59,14 +60,16 @@ serve(async (req) => {
     if (typeof access_code !== "string" || access_code.trim().length < 4 || typeof email !== "string" || !email.trim()) return json({ error: "Dados incompletos" }, 400);
 
     const db = adminClient();
-    const { data: sala } = await db.from("reconciliation_rooms").select("id, schema_version, user_id")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").maybeSingle();
+    const { data: sala } = await db.from("reconciliation_rooms").select("id, status, schema_version, user_id")
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).maybeSingle();
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
-    const { data: partes } = await db.from("reconciliation_participants").select("pair_index")
-      .eq("room_id", sala.id).eq("participant_role", "student").eq("student_email", email.trim().toLowerCase());
-    const eu = partes?.[0];
+    const { data: partes } = await db.from("reconciliation_participants").select("pair_index, student_email")
+      .eq("room_id", sala.id).eq("participant_role", "student");
+    const eu = acharAluno(partes as any[], email);
     if (!eu || eu.pair_index < 0) return forbidden(corsHeaders);
+    // Sala encerrada: dá para reler a conversa, não para continuar.
+    if (action !== "estado" && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     const { data: resp } = await db.from("reconciliation_responses")
       .select("id, clinical_case_id, bpmh_submitted_at, submitted_at").eq("room_id", sala.id).eq("pair_index", eu.pair_index).maybeSingle();

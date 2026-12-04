@@ -6,6 +6,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { adminClient, forbidden, getUserId, ownsRoom, unauthorized } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -106,15 +107,19 @@ As mensagens-chave devem coincidir com a conciliação de referência. Não inve
     const { access_code, email, mensagem } = body;
     if (typeof access_code !== "string" || access_code.trim().length < 4 || typeof email !== "string" || !email.trim()) return json({ error: "Dados incompletos" }, 400);
 
-    const { data: sala } = await db.from("documentation_rooms").select("id, schema_version, usa_paciente, user_id")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").maybeSingle();
+    const { data: sala } = await db.from("documentation_rooms").select("id, status, schema_version, usa_paciente, user_id")
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).maybeSingle();
     if (!sala || sala.schema_version !== 2 || !sala.usa_paciente) return forbidden(corsHeaders);
 
     const { data: todos } = await db.from("documentation_participants").select("id, student_email, pair_index, pair_position")
       .eq("room_id", sala.id).eq("participant_role", "student");
-    const eu = (todos || []).find((p: any) => (p.student_email || "").trim().toLowerCase() === email.trim().toLowerCase());
+    const eu: any = acharAluno(todos as any[], email);
     if (!eu || eu.pair_index < 0) return forbidden(corsHeaders);
-    const papel = papelDe(eu.pair_position);
+    // Sala encerrada: dá para reler a conversa, não para continuar.
+    if (action !== "estado" && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
+    // Dupla com um só aluno (o colega foi removido ou nunca entrou): ele conduz e também observa, senão ninguém envia o checklist.
+    const sozinhoNaDupla = !(todos || []).some((p: any) => p.id !== eu.id && p.pair_index === eu.pair_index);
+    const papel = sozinhoNaDupla ? "ambos" : papelDe(eu.pair_position);
 
     const { data: resp } = await db.from("documentation_v2_respostas")
       .select("id, clinical_case_id, respostas, submitted_at, aconselhamento_concluido_at").eq("room_id", sala.id).eq("pair_index", eu.pair_index).maybeSingle();

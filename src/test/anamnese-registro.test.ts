@@ -28,7 +28,19 @@ describe("nota da rodada", () => {
     expect(r.comRegistro).toBe(true);
   });
   it("sem registro vale só a média, marcada como parcial", () => {
-    expect(notaDaRodada(8, 6, null)).toEqual({ nota: 7, comRegistro: false });
+    expect(notaDaRodada(8, 6, null)).toEqual({ nota: 7, comRegistro: false, registroZerado: false });
+  });
+  it("registro NÃO enviado depois da rodada encerrada vale 0 (70% da média)", () => {
+    const r = notaDaRodada(8, 6, null, true); // média 7 -> 4,9
+    expect(r.nota).toBeCloseTo(4.9);
+    expect(r.comRegistro).toBe(true);
+    expect(r.registroZerado).toBe(true);
+  });
+  it("registro ausente não pune aluno sem nenhuma avaliação na rodada (ausente)", () => {
+    expect(notaDaRodada(null, null, null, true)).toEqual({ nota: 0, comRegistro: false, registroZerado: false });
+  });
+  it("registro enviado e ainda não pontuado continua parcial", () => {
+    expect(notaDaRodada(8, 6, null, false).comRegistro).toBe(false);
   });
   it("com só uma avaliação enviada, usa a que existe", () => {
     expect(notaDaRodada(8, null, null).nota).toBe(8);

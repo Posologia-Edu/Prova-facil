@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Plus, Users, Settings, Play, Trash2, GraduationCap, FileText, Copy, Share2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { sincronizarDaReconV2 } from "@/lib/doc-v2-importar";
+import { duplicarSalaDocumentacao } from "@/lib/duplicar-sala";
 import ShareRoomDialog from "@/components/ShareRoomDialog";
 import EditableRoomTitle from "@/components/EditableRoomTitle";
 import SimulationRoomCard from "@/components/SimulationRoomCard";
@@ -131,7 +132,7 @@ export default function DocumentationRooms() {
             reconParticipants.map(rp => ({
               room_id: data.id,
               student_name: rp.student_name,
-              student_email: rp.student_email,
+              student_email: (rp.student_email || "").trim().toLowerCase(),
               pair_index: rp.pair_index,
               pair_position: rp.pair_position,
               reconciliation_participant_id: rp.id,
@@ -186,56 +187,15 @@ export default function DocumentationRooms() {
     mutationFn: async (roomId: string) => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Not authenticated");
-      const original = rooms?.find(r => r.id === roomId);
+      const original = rooms?.find((r: any) => r.id === roomId);
       if (!original) throw new Error("Room not found");
-      const { data: newRoom, error } = await supabase.from("documentation_rooms").insert({
-        user_id: session.user.id,
-        title: `${original.title} (cópia)`,
-        description: original.description,
-        reconciliation_room_id: original.reconciliation_room_id,
-      }).select().single();
-      if (error) throw error;
-
-      // Duplicate cases first to build old→new ID map
-      const { data: cases } = await supabase.from("documentation_clinical_cases").select("*").eq("room_id", roomId);
-      const caseIdMap: Record<string, string> = {};
-      if (cases?.length) {
-        const { data: newCases } = await supabase.from("documentation_clinical_cases")
-          .insert(cases.map(c => ({ room_id: newRoom.id, reconciliation_case_id: c.reconciliation_case_id, title: c.title, content: c.content, position: c.position })))
-          .select("id");
-        if (newCases) {
-          cases.forEach((oldCase, i) => { caseIdMap[oldCase.id] = newCases[i].id; });
-        }
-      }
-
-      // Duplicate forms, remapping case IDs in answer_key content
-      const { data: forms } = await supabase.from("documentation_forms").select("*").eq("room_id", roomId);
-      if (forms?.length) {
-        await supabase.from("documentation_forms").insert(forms.map(f => {
-          let contentJson = f.content_json;
-          if ((f.form_type === "answer_key" || f.form_type === "referral_answer_key" || f.form_type === "medication_answer_key") && contentJson && typeof contentJson === "object" && !Array.isArray(contentJson) && (contentJson as any).case_answers) {
-            const oldAnswers = (contentJson as any).case_answers as Record<string, any>;
-            const newAnswers: Record<string, any> = {};
-            for (const [oldId, fields] of Object.entries(oldAnswers)) {
-              const newId = caseIdMap[oldId] || oldId;
-              newAnswers[newId] = fields;
-            }
-            contentJson = { case_answers: newAnswers };
-          }
-          return { room_id: newRoom.id, title: f.title, form_type: f.form_type, content_json: contentJson };
-        }));
-      }
-
-      const { data: participants } = await supabase.from("documentation_participants").select("*").eq("room_id", roomId);
-      if (participants?.length) {
-        await supabase.from("documentation_participants").insert(participants.map(p => ({ room_id: newRoom.id, student_name: p.student_name, student_email: p.student_email, pair_index: p.pair_index, pair_position: p.pair_position, participant_role: p.participant_role })));
-      }
-      return newRoom;
+      // A cópia leva a versão (v2), os casos com dossiê, as tabelas privadas, as configurações e os vínculos dos alunos (lib/duplicar-sala).
+      return await duplicarSalaDocumentacao(original, session.user.id);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["documentation-rooms"] });
       toast({ title: "Sala duplicada", description: "A sala de documentação foi duplicada com sucesso." });
-      navigate(`/simulations/documentation/editor/${data.id}`);
+      navigate((data as any).schema_version === 2 ? `/simulations/documentation/v2/${data.id}` : `/simulations/documentation/editor/${data.id}`);
     },
     onError: () => toast({ title: "Erro", description: "Erro ao duplicar sala.", variant: "destructive" }),
   });

@@ -36,7 +36,8 @@ export default function SoapV2Devolutiva({ roomId, accessCode, participantId, em
       <Card className="w-full">
         <CardHeader>
           <CardTitle className="font-heading text-lg font-medium">Sua devolutiva do SOAP</CardTitle>
-          {dev.nota != null && <p className="text-sm text-muted-foreground">Nota da rubrica: <b className="text-foreground">{fmt(Number(dev.nota))} de 10</b>. A nota final do SOAP também considera a revisão do colega.</p>}
+          {dev.nota_final != null && <p className="text-sm">Nota final: <b>{fmt(Number(dev.nota_final))}</b> / 10 <span className="text-muted-foreground">(80% rubrica{dev.revisao_nota != null ? " + 20% revisão do colega" : "; sem revisão recebida, vale só a rubrica"})</span></p>}
+          {dev.nota != null && <p className="text-sm text-muted-foreground">Rubrica do professor: {fmt(Number(dev.nota))}{dev.revisao_nota != null ? ` · revisão do colega: ${fmt(Number(dev.revisao_nota))}` : ""}</p>}
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
           {dev.comentario && <div className="rounded-lg border bg-muted/30 p-3"><p className="text-xs font-semibold uppercase tracking-wider text-primary">Comentário do professor</p><p className="mt-1 whitespace-pre-wrap">{dev.comentario}</p></div>}

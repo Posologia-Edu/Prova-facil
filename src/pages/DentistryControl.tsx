@@ -100,6 +100,8 @@ export default function DentistryControl() {
           stageType="area"
           stageLabel={`Odontologia - ${dentistryModuleLabel[mt]}`}
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="dentistry"
           pairs={(() => {
             const seen = new Set<number>();
             return responses

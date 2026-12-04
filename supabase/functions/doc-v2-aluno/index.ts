@@ -6,6 +6,7 @@
 // O gabarito (documentation_v2_privado.gabarito) NUNCA sai daqui. A conciliação de referência é entrada do aluno, não gabarito.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, forbidden } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -27,15 +28,17 @@ serve(async (req) => {
     const db = adminClient();
     const { data: sala } = await db.from("documentation_rooms")
       .select("id, title, status, schema_version, base_conciliacao, tempo_sugerido_min, usa_paciente, documentos_extra, reconciliation_room_id")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").maybeSingle();
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).maybeSingle();
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
     const { data: todos } = await db.from("documentation_participants")
       .select("id, student_name, student_email, pair_index, pair_position, status, paciente_reserva, caso_reserva_id, reconciliation_participant_id").eq("room_id", sala.id).eq("participant_role", "student");
     const alvo = email.trim().toLowerCase();
-    const eu = (todos || []).find((p: any) => (p.student_email || "").trim().toLowerCase() === alvo);
+    const eu: any = acharAluno(todos as any[], alvo);
     if (!eu) return forbidden(corsHeaders);
     if (eu.pair_index < 0) return json({ error: "Você ainda não está em uma dupla. Avise o professor." }, 409);
+    // Sala encerrada: dá para ler (estado), não para enviar.
+    if (action === "enviar" && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     const parceiroRow = eu.pair_position !== "S" ? (todos || []).find((p: any) => p.id !== eu.id && p.pair_index === eu.pair_index) : null;
 
@@ -64,6 +67,18 @@ serve(async (req) => {
       }
     }
     if (!caso) caso = lista[eu.pair_index % lista.length];
+
+    // Fixa o caso no PRIMEIRO acesso: a dupla vê um paciente e o envio grava esse mesmo paciente, mesmo que o professor
+    // importe ou apague casos, ou a Reconciliação da dupla mude, no meio do trabalho. A linha nasce sem envio (submitted_at nulo).
+    if (!resp && action === "estado" && salaAceitaEnvio(sala)) {
+      const { error: errFixar } = await db.from("documentation_v2_respostas").insert({ room_id: sala.id, pair_index: eu.pair_index, clinical_case_id: caso.id });
+      if (errFixar && (errFixar as any).code === "23505") {
+        // O parceiro abriu ao mesmo tempo e já fixou: vale o caso dele.
+        const { data: ja } = await db.from("documentation_v2_respostas").select("clinical_case_id").eq("room_id", sala.id).eq("pair_index", eu.pair_index).maybeSingle();
+        const fixado = ja?.clinical_case_id ? lista.find((c: any) => c.id === ja.clinical_case_id) : null;
+        if (fixado) { caso = fixado; origemCaso = "resposta"; }
+      }
+    }
 
     if (action === "estado") {
       const { data: priv } = await db.from("documentation_v2_privado").select("referencia").eq("case_id", caso.id).maybeSingle();
@@ -107,7 +122,7 @@ serve(async (req) => {
 
     const agora = new Date().toISOString();
     if (resp) {
-      const { error } = await db.from("documentation_v2_respostas").update({ respostas: limpas, submitted_at: agora, updated_at: agora }).eq("id", resp.id);
+      const { error } = await db.from("documentation_v2_respostas").update({ respostas: limpas, submitted_at: agora, updated_at: agora, clinical_case_id: caso.id }).eq("id", resp.id);
       if (error) return json({ error: error.message }, 500);
     } else {
       const { error } = await db.from("documentation_v2_respostas").insert({

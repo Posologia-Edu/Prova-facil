@@ -6,6 +6,7 @@
 // Substitui as leituras e gravações diretas que a tela do aluno fazia nas tabelas documentation_*.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -29,7 +30,7 @@ serve(async (req) => {
     const db = adminClient();
     const { data: salas } = await db.from("documentation_rooms")
       .select("id, access_code, title, status, schema_version")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").limit(1);
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
 
@@ -48,6 +49,8 @@ serve(async (req) => {
     const med = (forms || []).find((f: any) => f.form_type === "medication_summary") || null;
 
     if (action === "enviar" && sala.schema_version === 2) return json({ error: "Esta sala usa a Documentação v2." }, 409);
+    // Sala encerrada: dá para entrar e ler, não para enviar.
+    if (action === "enviar" && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     if (action === "entrar") {
       if (eu.status !== "done") await db.from("documentation_participants").update({ status: "ready" }).eq("id", eu.id);

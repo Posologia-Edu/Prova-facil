@@ -9,6 +9,7 @@
 // MESMO professor da sala SOAP (antes varria as últimas 500 pessoas de todas as salas).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -30,7 +31,7 @@ async function resolverAnamnese(db: Db, sala: any, me: any): Promise<string | nu
   let salaIds: string[] = [];
   if (sala.anamnesis_room_id) salaIds = [sala.anamnesis_room_id];
   else {
-    const { data: salas } = await db.from("simulation_rooms").select("id").eq("user_id", sala.user_id);
+    const { data: salas } = await db.from("simulation_rooms").select("id").eq("user_id", sala.user_id).is("deleted_at", null);
     salaIds = (salas || []).map((r: any) => r.id);
   }
   if (!salaIds.length) return null;
@@ -77,17 +78,19 @@ serve(async (req) => {
     const db = adminClient();
     const { data: salas } = await db.from("soap_rooms")
       .select("id, access_code, title, status, schema_version, anamnesis_room_id, user_id")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").limit(1);
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
 
     const { data: todos } = await db.from("soap_participants")
       .select("id, student_name, student_email, pair_index, pair_position, status, participant_role, anamnesis_participant_id").eq("room_id", sala.id);
     const alvo = email.trim().toLowerCase();
-    const eu: any = (todos || []).find((p: any) => (p.student_email || "").trim().toLowerCase() === alvo);
+    // Com e-mail repetido, vale a linha que já está em dupla.
+    const eu: any = acharAluno(todos as any[], alvo);
     if (!eu) return json({ ok: false, motivo: "email" });
 
-    const solo = eu.pair_position === "S";
+    // Individual: marcado como "S" ou ainda sem dupla (aluno cadastrado e não pareado). Sem dupla não há colega para avaliar nem par ausente.
+    const solo = eu.pair_position === "S" || eu.pair_index < 0;
     const parceiroRow: any = !solo && eu.pair_index >= 0 ? (todos || []).find((p: any) => p.id !== eu.id && p.pair_index === eu.pair_index) : null;
     const parceiroPub = parceiroRow ? { id: parceiroRow.id, student_name: parceiroRow.student_name, status: parceiroRow.status } : null;
     const salaPub = { id: sala.id, access_code: sala.access_code, title: sala.title, schema_version: sala.schema_version, anamnesis_room_id: sala.anamnesis_room_id };
@@ -105,6 +108,9 @@ serve(async (req) => {
       const { data: minha } = await db.from("soap_responses").select("id").eq("room_id", sala.id).eq("participant_id", eu.id).eq("target_participant_id", parceiroRow.id).limit(1);
       return { fase: minha?.length ? "done" : "evaluate", respostas_parceiro: dele.answers_json };
     };
+
+    // Sala encerrada: dá para entrar e ler, não para enviar.
+    if ((action === "enviar_soap" || action === "enviar_avaliacao") && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     if (action === "entrar") {
       if (eu.status === "waiting") await db.from("soap_participants").update({ status: "joined" }).eq("id", eu.id);

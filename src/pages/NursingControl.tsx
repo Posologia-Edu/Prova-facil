@@ -166,6 +166,8 @@ export default function NursingControl() {
           stageType="area"
           stageLabel={`Enfermagem - ${moduleLabel[mt]}`}
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="nursing"
           pairs={(() => {
             const seen = new Set<number>();
             return responses

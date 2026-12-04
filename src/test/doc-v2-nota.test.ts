@@ -15,6 +15,9 @@ describe("parARevisar", () => {
     expect(parARevisar(2, [0, 1, 2])).toBe(0);
   });
   it("não há revisão com uma dupla só, nem com dupla fora da lista ou índice -1", () => {
+    expect(parARevisar(0, [0, 1, 2, 3], new Set([0, 2, 3]))).toBe(2); // a 1 não entregou: pula
+    expect(parARevisar(3, [0, 1, 2, 3], new Set([0, 1, 3]))).toBe(0);
+    expect(parARevisar(0, [0, 1, 2], new Set([0]))).toBeNull(); // ninguém mais entregou
     expect(parARevisar(0, [0])).toBeNull();
     expect(parARevisar(5, [0, 1])).toBeNull();
     expect(parARevisar(0, [0, -1, -1])).toBeNull();

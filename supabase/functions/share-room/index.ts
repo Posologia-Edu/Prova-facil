@@ -85,6 +85,14 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Salas v2 (SOAP, Reconciliação, Documentação) dependem do dossiê dos casos e de tabelas privadas (prescrição, gabarito, conciliação de
+    // referência) que esta cópia não leva: a sala chegaria ao outro professor como v1, sem dossiê. Até a cópia ser completa, não compartilha.
+    if ((room as any).schema_version === 2) {
+      return new Response(JSON.stringify({ error: "Salas v2 ainda não podem ser compartilhadas: a cópia perderia o dossiê dos casos e o gabarito. Use Duplicar para criar uma cópia na sua conta." }), {
+        status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Find target user by email (paginated)
     let targetUser: any = null;
     let page = 1;

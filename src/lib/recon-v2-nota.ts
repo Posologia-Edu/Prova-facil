@@ -15,8 +15,14 @@ export function notaFinalReconV2(rubrica: number | null | undefined, revisaoRece
  * Anel de revisão: a dupla i revisa a dupla seguinte (na ordem dos índices, voltando ao início no fim).
  * Devolve o índice da dupla que `pair` deve revisar, ou null se não houver outra dupla.
  */
-export function parARevisar(pair: number, pares: number[]): number | null {
+export function parARevisar(pair: number, pares: number[], entregues?: Set<number>): number | null {
   const lista = [...new Set(pares.filter((p) => p >= 0))].sort((a, b) => a - b);
   if (lista.length < 2 || !lista.includes(pair)) return null;
-  return lista[(lista.indexOf(pair) + 1) % lista.length];
+  const i = lista.indexOf(pair);
+  // Com o conjunto de duplas que entregaram, pula as que não entregaram (como nas funções do servidor).
+  for (let k = 1; k < lista.length; k++) {
+    const candidata = lista[(i + k) % lista.length];
+    if (!entregues || entregues.has(candidata)) return candidata;
+  }
+  return null;
 }

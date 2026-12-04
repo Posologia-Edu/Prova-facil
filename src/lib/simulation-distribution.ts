@@ -47,11 +47,15 @@ export function generateRounds(pairs: Participant[][], numCases?: number): Round
       const activePairIndex = activePair[0]?.pair_index ?? i;
       const isSolo = activePair.length === 1 || activePair.some(p => p.pair_position === "S");
 
+      // Caso da rodada: o observador (da dupla seguinte) acompanha o mesmo caso do paciente.
+      let roundCaseIndex: number | undefined;
+
       if (isSolo) {
         // Solo student: always professional, no patient role swap
         const soloStudent = activePair[0];
         const caseIndex = numCases && numCases > 0 ? caseCounter % numCases : 0;
         caseCounter++;
+        roundCaseIndex = caseIndex;
 
         if (soloStudent) {
           assignments.push({
@@ -74,6 +78,7 @@ export function generateRounds(pairs: Participant[][], numCases?: number): Round
 
         const caseIndex = numCases && numCases > 0 ? caseCounter % numCases : 0;
         caseCounter++;
+        roundCaseIndex = caseIndex;
 
         if (professional) {
           assignments.push({
@@ -106,6 +111,7 @@ export function generateRounds(pairs: Participant[][], numCases?: number): Round
             participantId: observer.id,
             role: "observer",
             pairIndex: observerPairIndex,
+            caseIndex: roundCaseIndex,
           });
         }
       }

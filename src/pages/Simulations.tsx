@@ -19,6 +19,7 @@ import GenericSplitRoomDialog from "@/components/GenericSplitRoomDialog";
 import ShareRoomDialog from "@/components/ShareRoomDialog";
 import EditableRoomTitle from "@/components/EditableRoomTitle";
 import SimulationRoomCard from "@/components/SimulationRoomCard";
+import { duplicarSalaSoap, duplicarSalaReconciliacao, duplicarSalaDocumentacao } from "@/lib/duplicar-sala";
 
 type ModuleId = "anamnesis" | "soap" | "reconciliation" | "documentation";
 
@@ -281,25 +282,10 @@ export default function Simulations() {
     mutationFn: async (roomId: string) => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Not authenticated");
-      const original = soapRooms?.find(r => r.id === roomId);
+      const original = soapRooms?.find((r: any) => r.id === roomId);
       if (!original) throw new Error("Room not found");
-      const { data: newRoom, error } = await supabase.from("soap_rooms").insert({
-        user_id: session.user.id,
-        title: `${original.title} (cópia)`,
-        description: original.description,
-        anamnesis_room_id: original.anamnesis_room_id,
-      }).select().single();
-      if (error) throw error;
-      const { data: forms } = await supabase.from("soap_forms").select("*").eq("room_id", roomId);
-      if (forms?.length) {
-        await supabase.from("soap_forms").insert(forms.map(f => ({ room_id: newRoom.id, title: f.title, form_type: f.form_type, content_json: f.content_json })));
-      }
-      // Copy participants
-      const { data: participants } = await supabase.from("soap_participants").select("*").eq("room_id", roomId);
-      if (participants?.length) {
-        await supabase.from("soap_participants").insert(participants.map(p => ({ room_id: newRoom.id, student_name: p.student_name, student_email: p.student_email, pair_index: p.pair_index, pair_position: p.pair_position, participant_role: p.participant_role })));
-      }
-      return newRoom;
+      // A cópia leva a versão (v2), os casos com dossiê, as tabelas privadas e os vínculos dos alunos (lib/duplicar-sala).
+      return await duplicarSalaSoap(original, session.user.id);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["soap-rooms-list"] });
@@ -313,51 +299,10 @@ export default function Simulations() {
     mutationFn: async (roomId: string) => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Not authenticated");
-      const original = reconciliationRooms?.find(r => r.id === roomId);
+      const original = reconciliationRooms?.find((r: any) => r.id === roomId);
       if (!original) throw new Error("Room not found");
-      const { data: newRoom, error } = await supabase.from("reconciliation_rooms").insert({
-        user_id: session.user.id,
-        title: `${original.title} (cópia)`,
-        description: original.description,
-        soap_room_id: original.soap_room_id,
-      }).select().single();
-      if (error) throw error;
-
-      // Duplicate cases first to build old→new ID map
-      const { data: cases } = await supabase.from("reconciliation_clinical_cases").select("*").eq("room_id", roomId);
-      const caseIdMap: Record<string, string> = {};
-      if (cases?.length) {
-        const { data: newCases } = await supabase.from("reconciliation_clinical_cases")
-          .insert(cases.map(c => ({ room_id: newRoom.id, title: c.title, content: c.content, position: c.position })))
-          .select("id");
-        if (newCases) {
-          cases.forEach((oldCase, i) => { caseIdMap[oldCase.id] = newCases[i].id; });
-        }
-      }
-
-      // Duplicate forms, remapping case IDs in answer_key content
-      const { data: forms } = await supabase.from("reconciliation_forms").select("*").eq("room_id", roomId);
-      if (forms?.length) {
-        await supabase.from("reconciliation_forms").insert(forms.map(f => {
-          let contentJson = f.content_json;
-          if (f.form_type === "answer_key" && contentJson && typeof contentJson === "object" && !Array.isArray(contentJson) && (contentJson as any).case_answers) {
-            const oldAnswers = (contentJson as any).case_answers as Record<string, any>;
-            const newAnswers: Record<string, any> = {};
-            for (const [oldId, fields] of Object.entries(oldAnswers)) {
-              const newId = caseIdMap[oldId] || oldId;
-              newAnswers[newId] = fields;
-            }
-            contentJson = { case_answers: newAnswers };
-          }
-          return { room_id: newRoom.id, title: f.title, form_type: f.form_type, content_json: contentJson };
-        }));
-      }
-
-      const { data: participants } = await supabase.from("reconciliation_participants").select("*").eq("room_id", roomId);
-      if (participants?.length) {
-        await supabase.from("reconciliation_participants").insert(participants.map(p => ({ room_id: newRoom.id, student_name: p.student_name, student_email: p.student_email, pair_index: p.pair_index, pair_position: p.pair_position, participant_role: p.participant_role })));
-      }
-      return newRoom;
+      // A cópia leva a versão (v2), os casos com dossiê, as tabelas privadas e os vínculos dos alunos (lib/duplicar-sala).
+      return await duplicarSalaReconciliacao(original, session.user.id);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["reconciliation-rooms-list"] });
@@ -371,56 +316,15 @@ export default function Simulations() {
     mutationFn: async (roomId: string) => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error("Not authenticated");
-      const original = documentationRooms?.find(r => r.id === roomId);
+      const original = documentationRooms?.find((r: any) => r.id === roomId);
       if (!original) throw new Error("Room not found");
-      const { data: newRoom, error } = await supabase.from("documentation_rooms").insert({
-        user_id: session.user.id,
-        title: `${original.title} (cópia)`,
-        description: original.description,
-        reconciliation_room_id: original.reconciliation_room_id,
-      }).select().single();
-      if (error) throw error;
-
-      // Duplicate cases first to build old→new ID map
-      const { data: cases } = await supabase.from("documentation_clinical_cases").select("*").eq("room_id", roomId);
-      const caseIdMap: Record<string, string> = {};
-      if (cases?.length) {
-        const { data: newCases } = await supabase.from("documentation_clinical_cases")
-          .insert(cases.map(c => ({ room_id: newRoom.id, reconciliation_case_id: c.reconciliation_case_id, title: c.title, content: c.content, position: c.position })))
-          .select("id");
-        if (newCases) {
-          cases.forEach((oldCase, i) => { caseIdMap[oldCase.id] = newCases[i].id; });
-        }
-      }
-
-      // Duplicate forms, remapping case IDs in answer_key content
-      const { data: forms } = await supabase.from("documentation_forms").select("*").eq("room_id", roomId);
-      if (forms?.length) {
-        await supabase.from("documentation_forms").insert(forms.map(f => {
-          let contentJson = f.content_json;
-          if ((f.form_type === "answer_key" || f.form_type === "referral_answer_key" || f.form_type === "medication_answer_key") && contentJson && typeof contentJson === "object" && !Array.isArray(contentJson) && (contentJson as any).case_answers) {
-            const oldAnswers = (contentJson as any).case_answers as Record<string, any>;
-            const newAnswers: Record<string, any> = {};
-            for (const [oldId, fields] of Object.entries(oldAnswers)) {
-              const newId = caseIdMap[oldId] || oldId;
-              newAnswers[newId] = fields;
-            }
-            contentJson = { case_answers: newAnswers };
-          }
-          return { room_id: newRoom.id, title: f.title, form_type: f.form_type, content_json: contentJson };
-        }));
-      }
-
-      const { data: participants } = await supabase.from("documentation_participants").select("*").eq("room_id", roomId);
-      if (participants?.length) {
-        await supabase.from("documentation_participants").insert(participants.map(p => ({ room_id: newRoom.id, student_name: p.student_name, student_email: p.student_email, pair_index: p.pair_index, pair_position: p.pair_position, participant_role: p.participant_role })));
-      }
-      return newRoom;
+      // A cópia leva a versão (v2), os casos com dossiê, as tabelas privadas e os vínculos dos alunos (lib/duplicar-sala).
+      return await duplicarSalaDocumentacao(original, session.user.id);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["documentation-rooms-list"] });
       toast({ title: "Sala duplicada", description: "A sala de documentação foi duplicada com sucesso." });
-      navigate(`/simulations/documentation/editor/${data.id}`);
+      navigate((data as any).schema_version === 2 ? `/simulations/documentation/v2/${data.id}` : `/simulations/documentation/editor/${data.id}`);
     },
     onError: () => toast({ title: "Erro", description: "Erro ao duplicar sala.", variant: "destructive" }),
   });
@@ -480,21 +384,24 @@ export default function Simulations() {
       label: "SOAP", icon: ClipboardList, rooms: soapRooms || [], loading: soapLoading, table: "soap_rooms", listKey: "soap-rooms-list",
       editPath: (id) => `/simulations/soap/editor/${id}`, controlPath: (id) => `/simulations/soap/control/${id}`, shareType: "soap",
       duplicate: (id) => duplicateSoapRoom.mutate(id), remove: (id) => deleteSoapRoom.mutate(id), split: setSplitSoapRoomId,
-      canSplit: (room) => room.status === "draft",
+      // Dividir ainda não leva o dossiê v2 dos casos nem as tabelas privadas: salas v2 não aparecem com essa ação.
+      canSplit: (room) => room.status === "draft" && room.schema_version !== 2,
       onCreate: () => navigate("/simulations/soap"), createLabel: "Nova sala SOAP", emptyTitle: "Nenhuma sala SOAP",
     },
     reconciliation: {
       label: "Reconciliação", icon: Handshake, rooms: reconciliationRooms || [], loading: reconciliationLoading, table: "reconciliation_rooms", listKey: "reconciliation-rooms-list",
       editPath: (id) => `/simulations/reconciliation/editor/${id}`, controlPath: (id) => `/simulations/reconciliation/control/${id}`, shareType: "reconciliation",
       duplicate: (id) => duplicateReconciliationRoom.mutate(id), remove: (id) => deleteReconciliationRoom.mutate(id), split: setSplitReconciliationRoomId,
-      canSplit: (room) => room.status === "draft",
+      // Dividir ainda não leva o dossiê v2 dos casos nem as tabelas privadas: salas v2 não aparecem com essa ação.
+      canSplit: (room) => room.status === "draft" && room.schema_version !== 2,
       onCreate: () => navigate("/simulations/reconciliation"), createLabel: "Nova sala de Reconciliação", emptyTitle: "Nenhuma sala de Reconciliação",
     },
     documentation: {
       label: "Documentação", icon: FileText, rooms: documentationRooms || [], loading: documentationLoading, table: "documentation_rooms", listKey: "documentation-rooms-list",
       editPath: (id) => `/simulations/documentation/editor/${id}`, controlPath: (id) => `/simulations/documentation/control/${id}`, shareType: "documentation",
       duplicate: (id) => duplicateDocumentationRoom.mutate(id), remove: (id) => deleteDocumentationRoom.mutate(id), split: setSplitDocumentationRoomId,
-      canSplit: (room) => room.status === "draft",
+      // Dividir ainda não leva o dossiê v2 dos casos nem as tabelas privadas: salas v2 não aparecem com essa ação.
+      canSplit: (room) => room.status === "draft" && room.schema_version !== 2,
       onCreate: () => navigate("/simulations/documentation"), createLabel: "Nova sala de Documentação", emptyTitle: "Nenhuma sala de Documentação",
     },
   };

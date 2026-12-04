@@ -32,7 +32,7 @@ serve(async (req) => {
     const t = (sufixo: string) => `${modulo}_${sufixo}`;
     const db = adminClient();
     const { data: salas } = await db.from(t("rooms")).select("*")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").limit(1);
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).eq("status", "active").limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
 

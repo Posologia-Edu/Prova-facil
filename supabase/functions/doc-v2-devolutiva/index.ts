@@ -2,6 +2,7 @@
 // nota, critérios com justificativa, comentário e alertas de segurança. O aluno se identifica com o PIN da sala e o próprio e-mail.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, forbidden } from "../_shared/auth-guard.ts";
+import { acharAluno } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -18,12 +19,12 @@ serve(async (req) => {
     if (typeof access_code !== "string" || access_code.trim().length < 4 || typeof email !== "string" || !email.trim()) return json({ error: "Dados incompletos" }, 400);
 
     const db = adminClient();
-    const { data: sala } = await db.from("documentation_rooms").select("id, schema_version, documentos_extra").eq("access_code", access_code.trim().toLowerCase()).maybeSingle();
+    const { data: sala } = await db.from("documentation_rooms").select("id, schema_version, documentos_extra").eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).maybeSingle();
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
-    const { data: partes } = await db.from("documentation_participants").select("pair_index")
-      .eq("room_id", sala.id).eq("participant_role", "student").eq("student_email", email.trim().toLowerCase());
-    const eu = partes?.[0];
+    const { data: partes } = await db.from("documentation_participants").select("pair_index, student_email")
+      .eq("room_id", sala.id).eq("participant_role", "student");
+    const eu = acharAluno(partes as any[], email);
     if (!eu || eu.pair_index < 0) return forbidden(corsHeaders);
 
     const { data: resp } = await db.from("documentation_v2_respostas").select("id, submitted_at")
@@ -40,8 +41,10 @@ serve(async (req) => {
     const ITEM_EXTRA: Record<string, string> = { ram: "rv-ram", incidente: "rv-incidente", consulta: "rv-consulta", dispositivo: "rv-dispositivo" };
     const ITENS = ["rv-destino", "rv-sbar", "rv-cobertura", "rv-grade", "rv-linguagem", "rv-alertas", "rv-coerencia", "rv-usaria",
       ...(Array.isArray((sala as any).documentos_extra) ? (sala as any).documentos_extra : []).map((e: string) => ITEM_EXTRA[e]).filter(Boolean)];
-    const { data: rev } = await db.from("documentation_v2_revisoes").select("answers_json")
-      .eq("room_id", sala.id).eq("reviewed_pair", eu.pair_index).not("submitted_at", "is", null).maybeSingle();
+    // Se mais de uma dupla revisou (entrega tardia), vale a primeira.
+    const { data: revs } = await db.from("documentation_v2_revisoes").select("answers_json")
+      .eq("room_id", sala.id).eq("reviewed_pair", eu.pair_index).not("submitted_at", "is", null).order("submitted_at", { ascending: true }).limit(1);
+    const rev = revs?.[0] || null;
     let revisaoNota: number | null = null;
     let revisaoComentario = "";
     if (rev?.answers_json) {

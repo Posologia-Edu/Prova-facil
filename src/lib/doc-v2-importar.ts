@@ -16,7 +16,7 @@ export async function sincronizarDaReconV2(docRoomId: string, reconRoomId: strin
 
   // ---- alunos: só duplas completas ----
   const { data: partes } = await db.from("reconciliation_participants").select("*").eq("room_id", reconRoomId).eq("participant_role", "student");
-  const { data: jaAlunos } = await db.from("documentation_participants").select("reconciliation_participant_id, student_email, pair_index").eq("room_id", docRoomId).eq("participant_role", "student");
+  const { data: jaAlunos } = await db.from("documentation_participants").select("reconciliation_participant_id, student_email, pair_index, paciente_reserva").eq("room_id", docRoomId).eq("participant_role", "student");
   const porDupla = new Map<number, any[]>();
   for (const p of partes || []) if (p.pair_index >= 0) porDupla.set(p.pair_index, [...(porDupla.get(p.pair_index) || []), p]);
   const completas = [...porDupla.values()].filter((g) => g.length === 2 || (g.length === 1 && g[0].pair_position === "S")).flat();
@@ -27,10 +27,11 @@ export async function sincronizarDaReconV2(docRoomId: string, reconRoomId: strin
   for (const rp of completas) {
     if (idsJa.has(rp.id) || emailsJa.has((rp.student_email || "").trim().toLowerCase())) continue;
     // Dupla já ocupada na sala por alguém que não veio desta Reconciliação (ex.: aluno com paciente reserva).
-    const ocupadoPorOutro = indicesOcupados.has(rp.pair_index) && !(jaAlunos || []).some((a: any) => a.pair_index === rp.pair_index && a.reconciliation_participant_id);
+    // "Outro" = quem ocupa a dupla sem ter vindo desta importação: o aluno com paciente reserva também guarda o id da Reconciliação.
+    const ocupadoPorOutro = indicesOcupados.has(rp.pair_index) && !(jaAlunos || []).some((a: any) => a.pair_index === rp.pair_index && a.reconciliation_participant_id && !a.paciente_reserva);
     if (ocupadoPorOutro) { out.conflitos++; continue; }
     novosAlunos.push({
-      room_id: docRoomId, student_name: rp.student_name, student_email: rp.student_email, pair_index: rp.pair_index,
+      room_id: docRoomId, student_name: rp.student_name, student_email: (rp.student_email || "").trim().toLowerCase(), pair_index: rp.pair_index,
       pair_position: rp.pair_position, reconciliation_participant_id: rp.id, participant_role: "student",
     });
   }

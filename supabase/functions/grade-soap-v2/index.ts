@@ -4,6 +4,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
+import { registroDaAnamnese, indiceDoCaso } from "../_shared/soap-vp.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -132,11 +133,8 @@ serve(async (req) => {
     if (anamPid) {
       const { data: part } = await db.from("simulation_participants").select("room_id").eq("id", anamPid).maybeSingle();
       simRoomId = part?.room_id || null;
-      const { data: rs } = await db.from("simulation_responses")
-        .select("form_id, answers_json, round_id")
-        .eq("participant_id", anamPid).not("submitted_at", "is", null)
-        .order("submitted_at", { ascending: false }).limit(1);
-      const r = rs?.[0];
+      // Só o formulário de registro (anamnesis/standard): a ficha de observador ou de colega não é o registro do aluno.
+      const r = simRoomId ? await registroDaAnamnese(db, anamPid, simRoomId) : null;
       if (r) {
         roundId = r.round_id;
         const { data: f } = await db.from("simulation_forms").select("content_json").eq("id", r.form_id).maybeSingle();
@@ -156,7 +154,7 @@ serve(async (req) => {
       const { data: ps } = await db.from("simulation_forms").select("content_json")
         .eq("room_id", simRoomId).eq("form_type", "patient_script").limit(1);
       const cases = (ps?.[0]?.content_json as any)?.[0]?.cases;
-      if (Array.isArray(cases) && cases.length) caso = cases[pac?.case_index ?? 0] || null;
+      if (Array.isArray(cases) && cases.length) { const ic = indiceDoCaso(prof, pac, cases.length); caso = ic === null ? null : cases[ic] || null; }
     }
     const roteiroTexto = caso ? String(caso.script || "") : "";
 
@@ -237,7 +235,9 @@ Pontue agora e retorne o JSON.`;
     for (const [id, v] of Object.entries(parsed?.criterios || {}) as [string, any][]) {
       if (!permitidos.has(id)) continue;
       const n = v?.nota;
-      const nota = n === null && permitidos.get(id) ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
+      // Critério que a IA deixou sem nota NÃO vira 0: fica sem nota e o professor é obrigado a pontuá-lo antes de confirmar.
+      if ((n === null || n === undefined || n === "") && !permitidos.get(id)) continue;
+      const nota = (n === null || n === "") && permitidos.get(id) ? null : Math.max(0, Math.min(4, Math.round(Number(n))));
       if (nota !== null && Number.isNaN(nota)) continue;
       notas[id] = nota;
       justificativas[id] = clip(v?.justificativa, 400);
@@ -297,7 +297,8 @@ Pontue agora e retorne o JSON.`;
       response_id, room_id: resp.room_id, dados: avaliacao, confirmada: false, liberada: false, updated_at: new Date().toISOString(),
     }, { onConflict: "response_id" });
     if (privErr) return json({ error: `Não foi possível salvar a sugestão: ${privErr.message}` }, 500);
-    await db.from("soap_responses").update({ ai_score: sugerida, ai_feedback_json: { rubric_version: "soap_v2" } }).eq("id", response_id);
+    // Corrigir de novo desfaz a confirmação: a nota oficial (admin_score) também sai até o professor confirmar a nova sugestão.
+    await db.from("soap_responses").update({ ai_score: sugerida, admin_score: null, ai_feedback_json: { rubric_version: "soap_v2" } }).eq("id", response_id);
 
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {

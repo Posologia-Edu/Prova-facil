@@ -1,6 +1,8 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "https://esm.sh/resend@4.0.0";
 import { combineEvaluatorScores, MT_PEER_MIN_RATERS, MT_PEER_MIN_COHORT, MT_PEER_SPREAD } from "../_shared/mock-trial-rubrics.ts";
+import { notaDaRodada, notaDoRegistro } from "../_shared/nota-anamnese.ts";
+import { notaDeRevisao, notaFinal, notaRevisaoDoc } from "../_shared/nota-final.ts";
 
 // Called by an external system (a WhatsApp AI-agent platform, wp.agents) to
 // let a "performance consultant" agent look up a student's own results by
@@ -348,6 +350,12 @@ function calculateSoapStudentGrade(peerEvaluation: any, soapResponse: any, evalu
   const toNumberOrNull = (v: any) => (v == null || v === "" ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
   const adminScore = toNumberOrNull(soapResponse?.admin_score);
   const aiScore = toNumberOrNull(soapResponse?.ai_score);
+  // SOAP v2: 80% rubrica confirmada + 20% revisão por pares; sem nota confirmada não há nota (a sugestão da IA não vale).
+  const ehV2 = !!soapResponse?.answers_json && typeof soapResponse.answers_json === "object" && Object.keys(soapResponse.answers_json).some((k) => k.startsWith("s2-"));
+  if (ehV2) {
+    const par = peerEvaluation && evaluationFields.length > 0 ? notaDeRevisao(evaluationFields, peerEvaluation.answers_json) : null;
+    return notaFinal(adminScore, par);
+  }
   const effectivePeerScore = isSolo && peerScore == null && aiScore != null ? aiScore : peerScore;
   const scores = [effectivePeerScore, adminScore].filter((s): s is number => s != null);
   return scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
@@ -383,12 +391,24 @@ async function findAnamnesisScore(supabase: any, email: string) {
   const relevantRoundIds = assignments.map((a: any) => a.round_id);
   const { data: responses } = await supabase
     .from("simulation_responses")
-    .select("round_id, score, form_id, submitted_at")
+    .select("round_id, score, form_id, submitted_at, registro:answers_json->_avaliacao_registro")
     .in("round_id", relevantRoundIds);
 
-  const scores = (responses || [])
-    .filter((r: any) => evalFormIds.has(r.form_id) && r.submitted_at)
-    .map((r: any) => Number(r.score) || 0);
+  // Mesma conta do painel do professor: por rodada, 70% da média (professor, observador) + 30% do registro; registro não enviado vale 0.
+  const profFormIds = new Set((forms || []).filter((f: any) => f.form_type === "professor_eval").map((f: any) => f.id));
+  const obsFormIds = new Set((forms || []).filter((f: any) => f.form_type === "observer_eval").map((f: any) => f.id));
+  const anamFormIds = new Set((forms || []).filter((f: any) => f.form_type === "anamnesis").map((f: any) => f.id));
+  const salasComRegistro = new Set((forms || []).filter((f: any) => f.form_type === "anamnesis").map((f: any) => f.room_id));
+  const salaDaRodada = new Map((rounds || []).map((r: any) => [r.id, r.room_id]));
+  const scores: number[] = [];
+  for (const roundId of Array.from(new Set(relevantRoundIds))) {
+    const enviados = (responses || []).filter((r: any) => r.round_id === roundId && r.submitted_at);
+    const prof = enviados.find((r: any) => profFormIds.has(r.form_id));
+    const obs = enviados.find((r: any) => obsFormIds.has(r.form_id));
+    const reg = enviados.find((r: any) => anamFormIds.has(r.form_id));
+    if (!prof && !obs) continue;
+    scores.push(notaDaRodada(prof ? Number(prof.score) || 0 : null, obs ? Number(obs.score) || 0 : null, notaDoRegistro(reg), salasComRegistro.has(salaDaRodada.get(roundId)) && !reg));
+  }
   if (!scores.length) return null;
   return Math.round((scores.reduce((a: number, b: number) => a + b, 0) / scores.length) * 100) / 100;
 }
@@ -422,6 +442,47 @@ async function findSoapScore(supabase: any, email: string) {
   return best;
 }
 
+/**
+ * Notas finais (80% rubrica confirmada + 20% revisão cruzada recebida) das salas v2 de Reconciliação e Documentação.
+ * Só entra nota confirmada pelo professor. Devolve também o conjunto de salas v2, para a conta antiga (v1) pulá-las.
+ */
+async function findV2Finals(supabase: any, table: "reconciliation" | "documentation", participants: any[]): Promise<{ v2Rooms: Set<string>; finals: number[] }> {
+  const roomIds = Array.from(new Set(participants.map((p: any) => p.room_id)));
+  const { data: salas } = await supabase.from(`${table}_rooms`).select(table === "documentation" ? "id, schema_version, documentos_extra" : "id, schema_version").in("id", roomIds);
+  const v2 = (salas || []).filter((s: any) => s.schema_version === 2);
+  const v2Rooms = new Set<string>(v2.map((s: any) => s.id));
+  if (!v2.length) return { v2Rooms, finals: [] };
+  const ids = Array.from(v2Rooms);
+  const doc = table === "documentation";
+  const { data: resps } = await supabase.from(doc ? "documentation_v2_respostas" : "reconciliation_responses")
+    .select(doc ? "id, room_id, pair_index" : "id, room_id, pair_index, admin_score").in("room_id", ids).not("submitted_at", "is", null);
+  const { data: avals } = await supabase.from(doc ? "documentation_v2_avaliacoes" : "reconciliation_v2_avaliacoes")
+    .select(doc ? "response_id, nota" : "response_id").in("room_id", ids).eq("confirmada", true);
+  const { data: revs } = await supabase.from(doc ? "documentation_v2_revisoes" : "reconciliation_v2_revisoes")
+    .select("room_id, reviewed_pair, answers_json").in("room_id", ids).not("submitted_at", "is", null).order("submitted_at", { ascending: true });
+  const { data: forms } = doc ? { data: [] } : await supabase.from("reconciliation_forms").select("room_id, content_json").eq("form_type", "peer_evaluation").in("room_id", ids);
+  const finals: number[] = [];
+  for (const p of participants) {
+    if (!v2Rooms.has(p.room_id) || p.pair_index == null || p.pair_index < 0) continue;
+    const resp = (resps || []).find((r: any) => r.room_id === p.room_id && r.pair_index === p.pair_index);
+    const aval = resp ? (avals || []).find((a: any) => a.response_id === resp.id) : null;
+    if (!resp || !aval) continue; // sem nota confirmada, sem nota
+    const rubrica = doc ? (aval.nota != null ? Number(aval.nota) : null) : (resp.admin_score != null ? Number(resp.admin_score) : null);
+    const rev = (revs || []).find((r: any) => r.room_id === p.room_id && r.reviewed_pair === p.pair_index);
+    let revNota: number | null = null;
+    if (rev?.answers_json) {
+      if (doc) revNota = notaRevisaoDoc(rev.answers_json, (v2.find((s: any) => s.id === p.room_id) as any)?.documentos_extra);
+      else {
+        const f = (forms || []).find((x: any) => x.room_id === p.room_id);
+        revNota = notaDeRevisao(Array.isArray(f?.content_json) ? f.content_json : [], rev.answers_json);
+      }
+    }
+    const final = notaFinal(rubrica, revNota);
+    if (final != null) finals.push(Math.round(final * 100) / 100);
+  }
+  return { v2Rooms, finals };
+}
+
 async function findPairModuleResult(supabase: any, email: string, table: "reconciliation" | "documentation") {
   const { data: participants } = await supabase
     .from(`${table}_participants`)
@@ -439,10 +500,14 @@ async function findPairModuleResult(supabase: any, email: string, table: "reconc
 
   let best: number | null = null;
   const feedback: string[] = [];
+  const { v2Rooms, finals } = await findV2Finals(supabase, table, participants);
+  for (const f of finals) if (best == null || f > best) best = f;
   for (const participant of participants) {
+    const salaV2 = v2Rooms.has(participant.room_id); // salas v2: a nota é a final 80/20 acima; o feedback continua vindo daqui
     const resps = (responses || []).filter((r: any) => r.room_id === participant.room_id && r.pair_index === participant.pair_index);
     for (const resp of resps) {
-      const score = resp.admin_score ?? resp.ai_score;
+      // Só nota confirmada pelo professor: a sugestão da IA não vale como nota oficial.
+      const score = salaV2 ? null : resp.admin_score;
       if (score != null && (best == null || Number(score) > best)) best = Math.round(Number(score) * 100) / 100;
 
       if (resp.admin_feedback) {

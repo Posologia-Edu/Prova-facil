@@ -13,7 +13,10 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { calculateSoapStudentGrade } from "@/lib/soap-grades";
-import type { FormField } from "@/components/forms/types";
+import { computeFormScore, type FormField } from "@/components/forms/types";
+import { extrasValidos } from "@/lib/doc-v2-extras";
+import { notaFinalReconV2 } from "@/lib/recon-v2-nota";
+import { notaFinalDocV2, notaRevisao as notaRevisaoDoc } from "@/lib/doc-v2-nota";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { toast } from "sonner";
@@ -144,8 +147,13 @@ export default function SimulationAggregator() {
         const prof = roundResponses.find(r => profFormIds.has(r.form_id));
         const obs = roundResponses.find(r => obsFormIds.has(r.form_id));
         if (!prof && !obs) return;
-        const registro = notaDoRegistro(roundResponses.find(r => anamnesisFormIds.has(r.form_id)));
-        const avgScore = notaDaRodada(prof ? Number(prof.score) || 0 : null, obs ? Number(obs.score) || 0 : null, registro).nota;
+        const registroResp = roundResponses.find(r => anamnesisFormIds.has(r.form_id));
+        const registro = notaDoRegistro(registroResp);
+        // Rodada encerrada, a sala tem formulário de registro e o aluno não enviou nada: o registro vale 0.
+        const salaDaRodada = rounds.find(r => r.id === roundId)?.room_id;
+        const salaTemRegistro = allForms.some(f => f.room_id === salaDaRodada && f.form_type === "anamnesis");
+        const registroAusente = salaTemRegistro && !registroResp;
+        const avgScore = notaDaRodada(prof ? Number(prof.score) || 0 : null, obs ? Number(obs.score) || 0 : null, registro, registroAusente).nota;
         if (!professionalScores.has(professionalAssign.participant_id)) professionalScores.set(professionalAssign.participant_id, []);
         professionalScores.get(professionalAssign.participant_id)!.push(avgScore);
       });
@@ -204,14 +212,40 @@ export default function SimulationAggregator() {
       const roomIds = reconRooms.map(r => r.id);
       if (!roomIds.length) return [];
       const { data: participants } = await supabase.from("reconciliation_participants").select("id, student_email, student_name, room_id, pair_index").in("room_id", roomIds);
-      const { data: responses } = await supabase.from("reconciliation_responses").select("room_id, pair_index, admin_score, ai_score").in("room_id", roomIds);
+      const { data: responses } = await supabase.from("reconciliation_responses").select("id, room_id, pair_index, admin_score, ai_score").in("room_id", roomIds);
       if (!participants || !responses) return [];
+      // Salas v2: nota final = 80% rubrica confirmada + 20% revisão cruzada recebida. Só nota confirmada entra (a sugestão da IA não vale).
+      const { data: salas } = await supabase.from("reconciliation_rooms").select("id, schema_version").in("id", roomIds);
+      const v2Ids = (salas || []).filter((s: any) => s.schema_version === 2).map((s: any) => s.id);
+      let confirmadas = new Set<string>();
+      let revisoes: any[] = [];
+      let formsRev: any[] = [];
+      if (v2Ids.length) {
+        const { data: avs } = await (supabase as any).from("reconciliation_v2_avaliacoes").select("response_id").in("room_id", v2Ids).eq("confirmada", true);
+        confirmadas = new Set((avs || []).map((a: any) => a.response_id));
+        const { data: revs } = await (supabase as any).from("reconciliation_v2_revisoes").select("room_id, reviewed_pair, answers_json").in("room_id", v2Ids).not("submitted_at", "is", null).order("submitted_at", { ascending: true });
+        revisoes = revs || [];
+        const { data: fr } = await supabase.from("reconciliation_forms").select("room_id, content_json").eq("form_type", "peer_evaluation").in("room_id", v2Ids);
+        formsRev = fr || [];
+      }
       return roomIds.map(roomId => {
         const roomParticipants = participants.filter(p => p.room_id === roomId);
+        const ehV2 = v2Ids.includes(roomId);
         const students = roomParticipants.map(p => {
           const resp = responses.find(r => r.room_id === p.room_id && r.pair_index === p.pair_index);
-          const rawScore = resp ? (resp.admin_score ?? resp.ai_score) : null;
-          return { email: p.student_email?.toLowerCase() || "", name: p.student_name, score: rawScore != null ? Number(rawScore) : null };
+          let rawScore: number | null = null;
+          if (resp && ehV2) {
+            if (confirmadas.has((resp as any).id) && resp.admin_score != null) {
+              const rev = revisoes.find((r: any) => r.room_id === roomId && r.reviewed_pair === p.pair_index);
+              const campos: FormField[] = (formsRev.find((f: any) => f.room_id === roomId)?.content_json as any) || [];
+              const max = Array.isArray(campos) ? campos.reduce((s, c) => s + (c.type === "section_header" ? 0 : c.max_score || 0), 0) : 0;
+              const revNota = rev?.answers_json && max > 0 ? (computeFormScore(campos, rev.answers_json) / max) * 10 : null;
+              rawScore = notaFinalReconV2(Number(resp.admin_score), revNota);
+            }
+          } else if (resp && resp.admin_score != null) {
+            rawScore = Number(resp.admin_score); // v1: só a nota que o professor lançou
+          }
+          return { email: p.student_email?.toLowerCase() || "", name: p.student_name, score: rawScore != null ? Math.round(rawScore * 100) / 100 : null };
         });
         return { roomId, students };
       });
@@ -227,9 +261,33 @@ export default function SimulationAggregator() {
       const { data: participants } = await supabase.from("documentation_participants").select("id, student_email, student_name, room_id, pair_index").in("room_id", roomIds);
       const { data: responses } = await supabase.from("documentation_responses").select("room_id, pair_index, form_id, admin_score, created_at").in("room_id", roomIds);
       if (!participants || !responses) return [];
+      // Salas v2: a nota está em documentation_v2_avaliacoes (rubrica confirmada), com 20% da revisão cruzada recebida.
+      const { data: salasDoc } = await supabase.from("documentation_rooms").select("id, schema_version, documentos_extra").in("id", roomIds);
+      const v2Rooms = (salasDoc || []).filter((s: any) => s.schema_version === 2) as any[];
+      const v2Ids = v2Rooms.map((s) => s.id as string);
+      let respV2: any[] = [];
+      let avalV2: any[] = [];
+      let revV2: any[] = [];
+      if (v2Ids.length) {
+        const { data: rs } = await (supabase as any).from("documentation_v2_respostas").select("id, room_id, pair_index").in("room_id", v2Ids).not("submitted_at", "is", null);
+        respV2 = rs || [];
+        const { data: av } = await (supabase as any).from("documentation_v2_avaliacoes").select("response_id, nota").in("room_id", v2Ids).eq("confirmada", true);
+        avalV2 = av || [];
+        const { data: rv } = await (supabase as any).from("documentation_v2_revisoes").select("room_id, reviewed_pair, answers_json").in("room_id", v2Ids).not("submitted_at", "is", null).order("submitted_at", { ascending: true });
+        revV2 = rv || [];
+      }
       return roomIds.map(roomId => {
         const roomParticipants = participants.filter(p => p.room_id === roomId);
+        const salaV2 = v2Rooms.find((s) => s.id === roomId);
         const students = roomParticipants.map(p => {
+          if (salaV2) {
+            const resp = respV2.find((r) => r.room_id === roomId && r.pair_index === p.pair_index);
+            const aval = resp ? avalV2.find((a) => a.response_id === resp.id) : null;
+            if (!aval || aval.nota == null) return { email: p.student_email?.toLowerCase() || "", name: p.student_name, score: null };
+            const rev = revV2.find((r) => r.room_id === roomId && r.reviewed_pair === p.pair_index);
+            const final = notaFinalDocV2(Number(aval.nota), rev ? notaRevisaoDoc(rev.answers_json, extrasValidos(salaV2.documentos_extra)) : null);
+            return { email: p.student_email?.toLowerCase() || "", name: p.student_name, score: final != null ? Math.round(final * 100) / 100 : null };
+          }
           const resps = responses.filter(r => r.room_id === p.room_id && r.pair_index === p.pair_index && r.admin_score != null);
           if (resps.length === 0) return { email: p.student_email?.toLowerCase() || "", name: p.student_name, score: null };
           const byForm = new Map<string, { score: number; created_at: string }>();

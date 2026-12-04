@@ -83,7 +83,7 @@ export default function DocumentationV2Sala() {
   });
   const { data: revisoes } = useQuery({
     queryKey: ["doc-v2-revisoes", roomId],
-    queryFn: async () => (await supabase.from("documentation_v2_revisoes" as any).select("reviewed_pair, answers_json, submitted_at").eq("room_id", roomId!).not("submitted_at", "is", null)).data as any[] || [],
+    queryFn: async () => (await supabase.from("documentation_v2_revisoes" as any).select("reviewed_pair, answers_json, submitted_at").eq("room_id", roomId!).not("submitted_at", "is", null).order("submitted_at", { ascending: true })).data as any[] || [],
     enabled: !!roomId,
     refetchInterval: 15000,
   });
@@ -127,6 +127,9 @@ export default function DocumentationV2Sala() {
   useEffect(() => { if (sala?.reconciliation_room_id && !origemId) setOrigemId(sala.reconciliation_room_id); }, [sala]); // eslint-disable-line react-hooks/exhaustive-deps
   const importarDaRecon = async () => {
     if (!origemId) return;
+    // Trocar a Reconciliação de origem com alunos ou casos já importados mistura as duas turmas: pede confirmação.
+    if (sala?.reconciliation_room_id && sala.reconciliation_room_id !== origemId && ((partes || []).length > 0 || (casos || []).length > 0)
+      && !window.confirm("Esta sala já recebeu alunos e casos de outra Reconciliação. Importar desta outra soma os casos dela aos que já estão aqui e pode ligar os alunos ao paciente errado. Continuar?")) return;
     setImportando(true);
     try {
       const r = await sincronizarDaReconV2(roomId!, origemId);
@@ -162,10 +165,19 @@ export default function DocumentationV2Sala() {
   // Remove um aluno da sala. Só enquanto a dupla dele não enviou nada (a entrega e a correção ficam presas ao índice da dupla).
   const removerAluno = async (p: any) => {
     if ((respostas || []).some((r: any) => r.pair_index === p.pair_index && r.submitted_at)) { toast({ title: "Esta dupla já enviou a documentação", description: "Não dá para remover o aluno depois da entrega.", variant: "destructive" }); return; }
-    if (!window.confirm("Remover " + p.student_name + " da sala?")) return;
+    if (!window.confirm("Remover " + p.student_name + " da sala? Se você importar de novo da Reconciliação, ele volta.")) return;
     const { error } = await (supabase.from("documentation_participants") as any).delete().eq("id", p.id);
     if (error) toast({ title: "Erro ao remover", description: error.message, variant: "destructive" });
     else { toast({ title: "Aluno removido" }); qc.invalidateQueries({ queryKey: ["doc-v2-partes", roomId] }); qc.invalidateQueries({ queryKey: ["doc-v2-recon-alunos"] }); }
+  };
+
+  // Troca o paciente de uma dupla que ainda não entregou (o caso fica fixado no primeiro acesso do aluno).
+  const trocarPaciente = async (pairIndex: number, caseId: string) => {
+    if (!caseId) return;
+    if ((respostas || []).some((r: any) => r.pair_index === pairIndex && r.submitted_at)) { toast({ title: "Esta dupla já entregou", variant: "destructive" }); return; }
+    const { error } = await (supabase.from("documentation_v2_respostas") as any).upsert({ room_id: roomId, pair_index: pairIndex, clinical_case_id: caseId }, { onConflict: "room_id,pair_index" });
+    if (error) toast({ title: "Erro ao trocar o paciente", description: error.message, variant: "destructive" });
+    else { toast({ title: "Paciente trocado" }); qc.invalidateQueries({ queryKey: ["doc-v2-respostas", roomId] }); }
   };
 
   const mudarStatus = async (status: string) => {
@@ -294,7 +306,7 @@ export default function DocumentationV2Sala() {
         ))}
       </div>
 
-      <DocV2Panorama totalDuplas={duplas.size} respostas={(respostas || []).filter((r: any) => r.submitted_at)} avaliacoes={avaliacoes || []} revisoesEnviadas={(revisoes || []).length} usaPaciente={!!sala.usa_paciente} extras={extras} />
+      <DocV2Panorama totalDuplas={[...duplas.keys()].filter((k) => k >= 0).length} respostas={(respostas || []).filter((r: any) => r.submitted_at)} avaliacoes={avaliacoes || []} revisoesEnviadas={(revisoes || []).length} usaPaciente={!!sala.usa_paciente} extras={extras} />
       <DocV2Lote respostas={(respostas || []).filter((r: any) => r.submitted_at)} corrigidas={new Set((avaliacoes || []).map((a: any) => a.response_id as string))}
         usaPaciente={!!sala.usa_paciente} extras={extras} referenciaDe={referenciaDe} nomeDe={nomeDupla}
         onFeito={() => qc.invalidateQueries({ queryKey: ["doc-v2-avaliacoes", roomId] })} />
@@ -316,7 +328,7 @@ export default function DocumentationV2Sala() {
             <Label htmlFor="reserva-caso">Paciente reserva</Label>
             <select id="reserva-caso" value={reservaCaso} onChange={(e) => setReservaCaso(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
               <option value="">Rodízio automático</option>
-              {(casos || []).map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+              {(casos || []).filter((c) => c.caso_json).map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
             </select>
           </div>
           {!reservaAluno && (
@@ -325,7 +337,7 @@ export default function DocumentationV2Sala() {
               <div><Label htmlFor="reserva-email">E-mail</Label><Input id="reserva-email" type="email" value={reservaEmail} onChange={(e) => setReservaEmail(e.target.value)} placeholder="e-mail que o aluno vai usar" /></div>
             </>
           )}
-          <div className="sm:col-span-2"><Button onClick={incluirReserva} disabled={!(casos || []).length}><Plus className="mr-1 h-4 w-4" />Incluir com paciente reserva</Button></div>
+          <div className="sm:col-span-2"><Button onClick={incluirReserva} disabled={!(casos || []).some((c) => c.caso_json)}><Plus className="mr-1 h-4 w-4" />Incluir com paciente reserva</Button></div>
         </CardContent>
       </Card>
 
@@ -337,21 +349,28 @@ export default function DocumentationV2Sala() {
               {[...duplas.entries()].map(([i, g]) => {
                 const resp = (respostas || []).find((r: any) => r.pair_index === i && r.submitted_at);
                 const av = resp ? (avaliacoes || []).find((a: any) => a.response_id === resp.id) : null;
-                const casoDaDupla = resp ? (casos || []).find((c) => c.id === resp.clinical_case_id) : null;
+                // Linha da dupla (mesmo sem envio): o caso fica fixado no primeiro acesso do aluno.
+                const linhaDaDupla = (respostas || []).find((r: any) => r.pair_index === i);
+                const casoDaDupla = linhaDaDupla?.clinical_case_id ? (casos || []).find((c) => c.id === linhaDaDupla.clinical_case_id) : null;
                 // Paciente da dupla: o gravado na entrega; senão o reserva; senão o mesmo da Reconciliação; senão o rodízio.
                 const reserva = g.find((p: any) => p.caso_reserva_id)?.caso_reserva_id;
                 const reconPar = g.find((p: any) => p.reconciliation_participant_id && !p.paciente_reserva);
                 const reconPairIdx = reconPar ? (reconAlunos || []).find((r: any) => r.id === reconPar.reconciliation_participant_id)?.pair_index : undefined;
                 const reconCaseId = reconPairIdx !== undefined ? (reconRespostas || []).find((r: any) => r.pair_index === reconPairIdx)?.clinical_case_id : undefined;
                 const doRecon = reconCaseId ? (casos || []).find((c: any) => c.reconciliation_case_id === reconCaseId) : null;
-                const pacienteDaDupla = casoDaDupla || (reserva ? (casos || []).find((c) => c.id === reserva) : null) || doRecon || (casos || [])[i % Math.max(1, (casos || []).length)];
-                const origemPaciente = casoDaDupla ? "entregue" : reserva ? "reserva" : doRecon ? "mesmo da Reconciliação" : "rodízio";
+                const pacienteDaDupla = casoDaDupla || (reserva ? (casos || []).find((c) => c.id === reserva) : null) || doRecon || (casos || []).filter((c) => c.caso_json)[i % Math.max(1, (casos || []).filter((c) => c.caso_json).length)];
+                const origemPaciente = casoDaDupla ? (resp ? "entregue" : "fixado no primeiro acesso") : reserva ? "reserva" : doRecon ? "mesmo da Reconciliação" : "rodízio";
                 return (
                   <li key={i} className="space-y-2 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span><b>{i < 0 ? "Sem dupla" : `Dupla ${i + 1}`}</b>: {g.map((p, k) => (
                           <span key={p.id}>{k > 0 && " e "}{p.student_name}{!resp && <button type="button" className="ml-1 align-middle text-muted-foreground hover:text-destructive" aria-label={`Remover ${p.student_name}`} title="Remover da sala" onClick={() => removerAluno(p)}><Trash2 className="inline h-3.5 w-3.5" /></button>}</span>
-                        ))}{i < 0 && <span className="block text-xs text-muted-foreground">Esses alunos ainda não estão em dupla e não conseguem entrar na atividade. Remova-os ou importe de novo pelo quadro da Reconciliação.</span>}{i >= 0 && pacienteDaDupla && <span className="block text-xs text-muted-foreground">Paciente: {pacienteDaDupla.caso_json?.paciente?.nome || pacienteDaDupla.title} ({origemPaciente})</span>}</span>
+                        ))}{i < 0 && <span className="block text-xs text-muted-foreground">Esses alunos ainda não estão em dupla e não conseguem entrar na atividade. Remova-os ou importe de novo pelo quadro da Reconciliação.</span>}{i >= 0 && pacienteDaDupla && <span className="block text-xs text-muted-foreground">Paciente: {pacienteDaDupla.caso_json?.paciente?.nome || pacienteDaDupla.title} ({origemPaciente}){!resp && (
+                            <select aria-label={`Trocar o paciente da dupla ${i + 1}`} value="" onChange={(e) => trocarPaciente(i, e.target.value)} className="ml-2 h-6 rounded border border-input bg-background px-1 text-xs">
+                              <option value="">trocar…</option>
+                              {(casos || []).filter((c) => c.caso_json).map((c) => <option key={c.id} value={c.id}>{c.caso_json?.paciente?.nome || c.title}</option>)}
+                            </select>
+                          )}</span>}</span>
                       <span className="flex items-center gap-2">
                         {g.some((p: any) => p.paciente_reserva) && (
                           <Badge variant="outline" title="Faltou à Reconciliação. Faz a Documentação com um paciente do sistema; a rubrica é a mesma.">

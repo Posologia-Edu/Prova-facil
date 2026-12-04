@@ -91,6 +91,11 @@ export function SoapV2Grading({ roomId, response, soapFields, onSaved }: Props) 
   };
 
   const confirmar = async () => {
+    // Critério que ninguém pontuou (nem a IA nem você) conta 0 na nota: confirma só se for isso mesmo.
+    const semNota = SOAP_V2_CRITERIOS.filter((c: any) => respostas[c.id] === undefined);
+    if (semNota.length > 0 && !window.confirm(`${semNota.length} critério(s) sem nota vão contar 0: ${semNota.map((c: any) => String(c.label).slice(0, 60)).join("; ")}.
+
+Confirmar mesmo assim?`)) return;
     setSalvando(true);
     const avaliacao: AvaliacaoSoapV2 = {
       ...(dados || { respostas: {} }),

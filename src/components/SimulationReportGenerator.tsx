@@ -32,6 +32,9 @@ interface SimulationReportProps {
   stageName: string;
   stageType: StageType;
   roomTitle: string;
+  /** Sala e tipo dela: o servidor confere que ela é sua e que os e-mails são de participantes dessa sala. */
+  roomId?: string;
+  roomKind?: string;
   roomDate?: string;
   /** rótulo livre da etapa (usado nas áreas da saúde); sem ele vale o rótulo do tipo */
   stageLabel?: string;
@@ -472,7 +475,7 @@ function generatePdf(pair: PairReport, stageText: string, roomTitle: string, roo
 // ═══════════════════════════════════════════
 // COMPONENT
 // ═══════════════════════════════════════════
-export function SimulationReportGenerator({ stageName, stageType, roomTitle, roomDate, stageLabel, pairs }: SimulationReportProps) {
+export function SimulationReportGenerator({ stageName, stageType, roomTitle, roomId, roomKind, roomDate, stageLabel, pairs }: SimulationReportProps) {
   const stageText = stageLabel ?? stageLabels[stageType];
   const [generating, setGenerating] = useState(false);
   const [sending, setSending] = useState(false);
@@ -529,6 +532,8 @@ export function SimulationReportGenerator({ stageName, stageType, roomTitle, roo
           pdfBase64: pdf.base64,
           fileName: `relatorio-${stageType}-${pair.pairIndex + 1}.pdf`,
           roomTitle,
+          roomId,
+          roomKind,
           stageName: stageText,
           studentNames,
         },
@@ -565,6 +570,8 @@ export function SimulationReportGenerator({ stageName, stageType, roomTitle, roo
             pdfBase64: pdf.base64,
             fileName: `relatorio-${stageType}-${pair.pairIndex + 1}.pdf`,
             roomTitle,
+            roomId,
+            roomKind,
             stageName: stageText,
             studentNames: pair.students.map(s => s.name),
           },

@@ -166,6 +166,8 @@ export default function PhysiotherapyControl() {
           stageType="area"
           stageLabel={`Fisioterapia - ${moduleLabel[mt]}`}
           roomTitle={room?.title || ""}
+          roomId={roomId}
+          roomKind="physiotherapy"
           pairs={(() => {
             const seen = new Set<number>();
             return responses

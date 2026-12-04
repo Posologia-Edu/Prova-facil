@@ -22,7 +22,7 @@ export function computeFieldScore(field: any, answerValue: any): number {
       }
     }
     const numVal = Number(answerValue) || 0;
-    return Math.min(numVal, field.max_score);
+    return Math.min(Math.max(numVal, 0), field.max_score);
   }
 
   if (field.type === "checkbox") {
@@ -44,7 +44,7 @@ export function computeFieldScore(field: any, answerValue: any): number {
       }
     }
     const numVal = Number(answerValue) || 0;
-    return Math.min(numVal, field.max_score);
+    return Math.min(Math.max(numVal, 0), field.max_score);
   }
 
   const value = Number(answerValue) || 0;
@@ -52,16 +52,16 @@ export function computeFieldScore(field: any, answerValue: any): number {
   if (field.type === "scale") {
     const scaleMax = field.scale_max || field.max_score || 10;
     if (scaleMax === 0) return 0;
-    return (value / scaleMax) * field.max_score;
+    return (Math.min(Math.max(value, 0), scaleMax) / scaleMax) * field.max_score;
   }
 
   if (field.type === "rating") {
     const ratingMax = field.rating_max || 5;
     if (ratingMax === 0) return 0;
-    return (value / ratingMax) * field.max_score;
+    return (Math.min(Math.max(value, 0), ratingMax) / ratingMax) * field.max_score;
   }
 
-  return Math.min(value, field.max_score);
+  return Math.min(Math.max(value, 0), field.max_score);
 }
 
 // deno-lint-ignore no-explicit-any
@@ -80,7 +80,7 @@ export function computeFormScore(fields: any[], answers: Record<string, any>): n
     maxApplicable += field.max_score;
     if (answers[field.id]) earned += computeFieldScore(field, answers[field.id]);
   }
-  if (!anyNa) return earned;
+  if (!anyNa) return Math.min(earned, maxAll);
   if (maxApplicable === 0) return 0;
   return Math.round((earned / maxApplicable) * maxAll * 100) / 100;
 }

@@ -28,6 +28,7 @@ import type { FormField } from "@/components/forms/types";
 import { Checkbox } from "@/components/ui/checkbox";
 import FormTemplateDialog, { SaveAsTemplateDialog } from "@/components/forms/FormTemplateDialog";
 import ModuleHelpGuide from "@/components/ModuleHelpGuide";
+import { emailJaNaSala, emailValido, separarImportaveis, resumoImportacao } from "@/lib/aluno-email";
 import { CompetencySelector } from "@/components/CompetencySelector";
 
 
@@ -120,11 +121,15 @@ export default function SimulationEditor() {
       toast({ title: t("sim_invalid_email"), variant: "destructive" });
       return;
     }
+    if (emailJaNaSala(participants as any[], email)) {
+      toast({ title: "Esse e-mail já está na sala", description: "Dois participantes com o mesmo e-mail: o segundo entra como o primeiro.", variant: "destructive" });
+      return;
+    }
 
     const { error } = await supabase.from("simulation_participants").insert({
       room_id: roomId!,
       student_name: name,
-      student_email: email,
+      student_email: email.trim().toLowerCase(),
       pair_index: -1,
       pair_position: "X",
       participant_role: role,
@@ -160,9 +165,13 @@ export default function SimulationEditor() {
       toast({ title: t("sim_invalid_email"), variant: "destructive" });
       return;
     }
+    if (emailJaNaSala((participants as any[]).filter((p) => p.id !== id), editEmail)) {
+      toast({ title: "Esse e-mail já está na sala", description: "Dois participantes com o mesmo e-mail: o segundo entra como o primeiro.", variant: "destructive" });
+      return;
+    }
     await supabase.from("simulation_participants").update({
       student_name: editName,
-      student_email: editEmail,
+      student_email: editEmail.trim().toLowerCase(),
     }).eq("id", id);
     setEditingId(null);
     refetchParticipants();
@@ -254,6 +263,15 @@ export default function SimulationEditor() {
     const allValid = profValid && obsValid;
     return { profTotal, obsTotal, profValid, obsValid, allValid };
   }, [forms, formFields, activeFormType]);
+
+  // Os alunos são atribuídos ao caso pela POSIÇÃO na lista. Com rodadas já geradas, remover um caso muda (ou invalida) o caso de quem foi atribuído a ele ou depois dele.
+  const removerCaso = async (i: number) => {
+    const { count } = await supabase.from("simulation_rounds").select("id", { count: "exact", head: true }).eq("room_id", roomId!);
+    if ((count || 0) > 0 && !window.confirm(i < clinicalCases.length - 1
+      ? "Já existem rodadas. Remover este caso muda o caso de quem foi atribuído a ele e aos seguintes. Continuar?"
+      : "Já existem rodadas. Quem foi atribuído a este caso ficará sem caso. Continuar?")) return;
+    setClinicalCases((prev) => prev.filter((_, idx) => idx !== i));
+  };
 
   const saveForm = async (silent = false) => {
     const contentJson = activeFormType === "patient_script"
@@ -417,11 +435,14 @@ export default function SimulationEditor() {
           .select("*")
           .eq("room_id", importRoomId);
         if (srcParticipants?.length) {
-          const newParticipants = srcParticipants.map(({ id, room_id, created_at, ...rest }) => ({
+          // Pula quem já está na sala (mesmo e-mail) e avisa de quem está sem e-mail.
+          const separados = separarImportaveis(srcParticipants as any[], participants as any[]);
+          const newParticipants = separados.novos.map(({ id, room_id, created_at, ...rest }: any) => ({
             ...rest,
             room_id: roomId!,
           }));
-          await supabase.from("simulation_participants").insert(newParticipants);
+          if (newParticipants.length) await supabase.from("simulation_participants").insert(newParticipants);
+          toast({ title: "Participantes importados", description: resumoImportacao(newParticipants.length, separados) });
           refetchParticipants();
         }
       }
@@ -744,7 +765,7 @@ export default function SimulationEditor() {
                           }}>
                             <Save className="h-3.5 w-3.5" />
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => setClinicalCases(clinicalCases.filter((_, idx) => idx !== i))} aria-label="Remover caso">
+                          <Button variant="ghost" size="sm" onClick={() => removerCaso(i)} aria-label="Remover caso">
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         </div>

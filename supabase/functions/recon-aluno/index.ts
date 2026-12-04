@@ -6,6 +6,7 @@
 // Substitui as leituras e gravações diretas que a tela do aluno fazia nas tabelas reconciliation_*.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { STATUS_LEITURA, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -29,7 +30,7 @@ serve(async (req) => {
     const db = adminClient();
     const { data: salas } = await db.from("reconciliation_rooms")
       .select("id, access_code, title, status, schema_version, tempo_etapa_min")
-      .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").limit(1);
+      .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
 
@@ -41,6 +42,9 @@ serve(async (req) => {
 
     const salaPublica = { id: sala.id, access_code: sala.access_code, title: sala.title, schema_version: sala.schema_version, tempo_etapa_min: sala.tempo_etapa_min };
     const euPublico = { id: eu.id, student_name: eu.student_name, student_email: eu.student_email, pair_index: eu.pair_index, pair_position: eu.pair_position, status: eu.status };
+
+    // Sala encerrada: dá para entrar e ler, não para enviar.
+    if (action === "enviar" && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     if (action === "entrar") {
       if (eu.status !== "done") await db.from("reconciliation_participants").update({ status: "ready" }).eq("id", eu.id);
@@ -87,7 +91,8 @@ serve(async (req) => {
     const { error } = existente
       ? await db.from("reconciliation_responses").update(linha).eq("id", existente.id)
       : await db.from("reconciliation_responses").insert({ room_id: sala.id, pair_index: eu.pair_index, ...linha });
-    if (error) return json({ error: error.message }, 500);
+    // O parceiro enviou no mesmo instante (índice único por dupla): a resposta dele já está gravada.
+    if (error && (error as any).code !== "23505") return json({ error: error.message }, 500);
     await db.from("reconciliation_participants").update({ status: "done" }).eq("room_id", sala.id).eq("pair_index", eu.pair_index);
     return json({ ok: true });
   } catch (e) {
