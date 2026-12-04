@@ -30,6 +30,7 @@ type Estado = {
   referencia: ItemReferencia[];
   enviada: boolean;
   paciente_reserva?: boolean;
+  origem_caso?: "resposta" | "reserva" | "reconciliacao" | "rodizio";
   respostas: any;
   usa_paciente?: boolean;
   aconselhamento_concluido?: boolean;
@@ -139,6 +140,9 @@ export default function DocV2Aluno({ room, participant, accessCode, email }: Pro
             </CardHeader>
           </Card>
 
+          {!estado.paciente_reserva && estado.origem_caso === "reconciliacao" && (
+            <p className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">Este é o mesmo paciente que a sua dupla acompanhou na Reconciliação. Os documentos continuam o cuidado dele depois da transição.</p>
+          )}
           {estado.paciente_reserva && (
             <div className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

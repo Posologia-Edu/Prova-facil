@@ -35,8 +35,14 @@ export default function DocumentationV2Sala() {
   });
   const { data: casos } = useQuery({
     queryKey: ["doc-v2-casos", roomId],
-    queryFn: async () => (await supabase.from("documentation_clinical_cases").select("id, title, caso_json, position").eq("room_id", roomId!).order("position")).data as any[] || [],
+    queryFn: async () => (await supabase.from("documentation_clinical_cases").select("id, title, caso_json, position, reconciliation_case_id" as any).eq("room_id", roomId!).order("position")).data as any[] || [],
     enabled: !!roomId,
+  });
+  // Caso que cada dupla trabalhou na Reconciliação de origem (para mostrar o mesmo paciente na Documentação).
+  const { data: reconRespostas } = useQuery({
+    queryKey: ["doc-v2-recon-respostas", sala?.reconciliation_room_id],
+    queryFn: async () => (await supabase.from("reconciliation_responses").select("pair_index, clinical_case_id").eq("room_id", sala!.reconciliation_room_id)).data as any[] || [],
+    enabled: !!sala?.reconciliation_room_id,
   });
   const { data: privados } = useQuery({
     queryKey: ["doc-v2-privados", roomId],
@@ -51,7 +57,7 @@ export default function DocumentationV2Sala() {
   // Quem está na sala de Reconciliação de origem e não entrou aqui (faltou, ou a dupla ficou incompleta).
   const { data: reconAlunos } = useQuery({
     queryKey: ["doc-v2-recon-alunos", sala?.reconciliation_room_id],
-    queryFn: async () => (await supabase.from("reconciliation_participants").select("id, student_name, student_email").eq("room_id", sala!.reconciliation_room_id).eq("participant_role", "student").order("student_name")).data as any[] || [],
+    queryFn: async () => (await supabase.from("reconciliation_participants").select("id, student_name, student_email, pair_index").eq("room_id", sala!.reconciliation_room_id).eq("participant_role", "student").order("student_name")).data as any[] || [],
     enabled: !!sala?.reconciliation_room_id,
   });
   const { data: respostas } = useQuery({
@@ -282,10 +288,18 @@ export default function DocumentationV2Sala() {
                 const resp = (respostas || []).find((r: any) => r.pair_index === i && r.submitted_at);
                 const av = resp ? (avaliacoes || []).find((a: any) => a.response_id === resp.id) : null;
                 const casoDaDupla = resp ? (casos || []).find((c) => c.id === resp.clinical_case_id) : null;
+                // Paciente da dupla: o gravado na entrega; senão o reserva; senão o mesmo da Reconciliação; senão o rodízio.
+                const reserva = g.find((p: any) => p.caso_reserva_id)?.caso_reserva_id;
+                const reconPar = g.find((p: any) => p.reconciliation_participant_id && !p.paciente_reserva);
+                const reconPairIdx = reconPar ? (reconAlunos || []).find((r: any) => r.id === reconPar.reconciliation_participant_id)?.pair_index : undefined;
+                const reconCaseId = reconPairIdx !== undefined ? (reconRespostas || []).find((r: any) => r.pair_index === reconPairIdx)?.clinical_case_id : undefined;
+                const doRecon = reconCaseId ? (casos || []).find((c: any) => c.reconciliation_case_id === reconCaseId) : null;
+                const pacienteDaDupla = casoDaDupla || (reserva ? (casos || []).find((c) => c.id === reserva) : null) || doRecon || (casos || [])[i % Math.max(1, (casos || []).length)];
+                const origemPaciente = casoDaDupla ? "entregue" : reserva ? "reserva" : doRecon ? "mesmo da Reconciliação" : "rodízio";
                 return (
                   <li key={i} className="space-y-2 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span><b>Dupla {i + 1}</b>: {g.map((p) => p.student_name).join(" e ")}</span>
+                      <span><b>Dupla {i + 1}</b>: {g.map((p) => p.student_name).join(" e ")}{pacienteDaDupla && <span className="block text-xs text-muted-foreground">Paciente: {pacienteDaDupla.caso_json?.paciente?.nome || pacienteDaDupla.title} ({origemPaciente})</span>}</span>
                       <span className="flex items-center gap-2">
                         {g.some((p: any) => p.paciente_reserva) && (
                           <Badge variant="outline" title="Faltou à Reconciliação. Faz a Documentação com um paciente do sistema; a rubrica é a mesma.">

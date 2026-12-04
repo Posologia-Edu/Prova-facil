@@ -26,12 +26,12 @@ serve(async (req) => {
 
     const db = adminClient();
     const { data: sala } = await db.from("documentation_rooms")
-      .select("id, title, status, schema_version, base_conciliacao, tempo_sugerido_min, usa_paciente, documentos_extra")
+      .select("id, title, status, schema_version, base_conciliacao, tempo_sugerido_min, usa_paciente, documentos_extra, reconciliation_room_id")
       .eq("access_code", access_code.trim().toLowerCase()).eq("status", "active").maybeSingle();
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
     const { data: todos } = await db.from("documentation_participants")
-      .select("id, student_name, student_email, pair_index, pair_position, status, paciente_reserva, caso_reserva_id").eq("room_id", sala.id).eq("participant_role", "student");
+      .select("id, student_name, student_email, pair_index, pair_position, status, paciente_reserva, caso_reserva_id, reconciliation_participant_id").eq("room_id", sala.id).eq("participant_role", "student");
     const alvo = email.trim().toLowerCase();
     const eu = (todos || []).find((p: any) => (p.student_email || "").trim().toLowerCase() === alvo);
     if (!eu) return forbidden(corsHeaders);
@@ -40,17 +40,30 @@ serve(async (req) => {
     const parceiroRow = eu.pair_position !== "S" ? (todos || []).find((p: any) => p.id !== eu.id && p.pair_index === eu.pair_index) : null;
 
     const { data: casos } = await db.from("documentation_clinical_cases")
-      .select("id, title, caso_json, position").eq("room_id", sala.id).order("position", { ascending: true });
+      .select("id, title, caso_json, position, reconciliation_case_id").eq("room_id", sala.id).order("position", { ascending: true });
     const lista = (casos || []).filter((c: any) => c.caso_json);
     if (!lista.length) return json({ error: "A sala não tem caso v2 cadastrado." }, 409);
 
     const { data: resp } = await db.from("documentation_v2_respostas")
       .select("id, clinical_case_id, respostas, submitted_at, aconselhamento_concluido_at").eq("room_id", sala.id).eq("pair_index", eu.pair_index).maybeSingle();
-    // O caso gravado na resposta é o caso; senão, o paciente reserva que o professor escolheu; senão, rodízio pelo índice da dupla.
-    const casoReservaId = eu.caso_reserva_id || null;
-    const caso = (resp?.clinical_case_id ? lista.find((c: any) => c.id === resp.clinical_case_id) : null)
-      || (casoReservaId ? lista.find((c: any) => c.id === casoReservaId) : null)
-      || lista[eu.pair_index % lista.length];
+    // Qual é o caso da dupla, em ordem:
+    //  1) o gravado na resposta (não muda no meio do caminho);
+    //  2) o paciente reserva que o professor escolheu (aluno que faltou à Reconciliação);
+    //  3) o MESMO paciente que a dupla trabalhou na Reconciliação (o caso gravado na resposta de lá);
+    //  4) rodízio pelo índice da dupla.
+    let origemCaso: "resposta" | "reserva" | "reconciliacao" | "rodizio" = "rodizio";
+    let caso: any = resp?.clinical_case_id ? lista.find((c: any) => c.id === resp.clinical_case_id) : null;
+    if (caso) origemCaso = "resposta";
+    if (!caso && eu.caso_reserva_id) { caso = lista.find((c: any) => c.id === eu.caso_reserva_id) || null; if (caso) origemCaso = "reserva"; }
+    if (!caso && !eu.paciente_reserva && eu.reconciliation_participant_id && sala.reconciliation_room_id) {
+      const { data: rp } = await db.from("reconciliation_participants").select("pair_index").eq("id", eu.reconciliation_participant_id).maybeSingle();
+      if (rp && rp.pair_index >= 0) {
+        const { data: rr } = await db.from("reconciliation_responses").select("clinical_case_id")
+          .eq("room_id", sala.reconciliation_room_id).eq("pair_index", rp.pair_index).maybeSingle();
+        if (rr?.clinical_case_id) { caso = lista.find((c: any) => c.reconciliation_case_id === rr.clinical_case_id) || null; if (caso) origemCaso = "reconciliacao"; }
+      }
+    }
+    if (!caso) caso = lista[eu.pair_index % lista.length];
 
     if (action === "estado") {
       const { data: priv } = await db.from("documentation_v2_privado").select("referencia").eq("case_id", caso.id).maybeSingle();
@@ -59,6 +72,8 @@ serve(async (req) => {
         participante: { id: eu.id, nome: eu.student_name, pair_index: eu.pair_index, pair_position: eu.pair_position },
         // Aluno que faltou à Reconciliação: o caso é um paciente do sistema, escolhido pelo professor.
         paciente_reserva: !!eu.paciente_reserva,
+        // De onde veio o caso: "reconciliacao" = o mesmo paciente que a dupla trabalhou na Reconciliação.
+        origem_caso: origemCaso,
         parceiro: parceiroRow ? { nome: parceiroRow.student_name } : null,
         caso: { id: caso.id, titulo: caso.title, caso_json: caso.caso_json },
         referencia: Array.isArray(priv?.referencia) ? priv!.referencia : [],
