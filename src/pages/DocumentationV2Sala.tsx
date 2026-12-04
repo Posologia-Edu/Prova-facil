@@ -159,10 +159,13 @@ export default function DocumentationV2Sala() {
     toast({ title: "Aluno incluído com paciente reserva" });
     qc.invalidateQueries({ queryKey: ["doc-v2-partes", roomId] });
   };
-  const removerReserva = async (id: string) => {
-    const { error } = await (supabase.from("documentation_participants") as any).delete().eq("id", id).eq("paciente_reserva", true);
+  // Remove um aluno da sala. Só enquanto a dupla dele não enviou nada (a entrega e a correção ficam presas ao índice da dupla).
+  const removerAluno = async (p: any) => {
+    if ((respostas || []).some((r: any) => r.pair_index === p.pair_index && r.submitted_at)) { toast({ title: "Esta dupla já enviou a documentação", description: "Não dá para remover o aluno depois da entrega.", variant: "destructive" }); return; }
+    if (!window.confirm("Remover " + p.student_name + " da sala?")) return;
+    const { error } = await (supabase.from("documentation_participants") as any).delete().eq("id", p.id);
     if (error) toast({ title: "Erro ao remover", description: error.message, variant: "destructive" });
-    else qc.invalidateQueries({ queryKey: ["doc-v2-partes", roomId] });
+    else { toast({ title: "Aluno removido" }); qc.invalidateQueries({ queryKey: ["doc-v2-partes", roomId] }); qc.invalidateQueries({ queryKey: ["doc-v2-recon-alunos"] }); }
   };
 
   const mudarStatus = async (status: string) => {
@@ -181,7 +184,7 @@ export default function DocumentationV2Sala() {
   const extras = extrasValidos(sala.documentos_extra);
   const revisaoRecebida = (i: number) => notaRevisao((revisoes || []).find((r: any) => r.reviewed_pair === i)?.answers_json, extras);
   const referenciaDe = (caseId: string | null) => (refs[caseId || ""] || []) as ItemReferencia[];
-  const nomeDupla = (i: number) => `Dupla ${i + 1}: ${(duplas.get(i) || []).map((p) => p.student_name).join(" e ")}`;
+  const nomeDupla = (i: number) => `${i < 0 ? "Sem dupla" : "Dupla " + (i + 1)}: ${(duplas.get(i) || []).map((p) => p.student_name).join(" e ")}`;
   const enviou = (i: number) => !!(respostas || []).find((r: any) => r.pair_index === i)?.submitted_at;
   const semReferencia = (casos || []).filter((c) => !(refs[c.id] || []).length).length;
   // Com o paciente virtual, todo caso precisa de persona válida antes de ativar (o salvo, não o que está na tela).
@@ -346,14 +349,15 @@ export default function DocumentationV2Sala() {
                 return (
                   <li key={i} className="space-y-2 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span><b>Dupla {i + 1}</b>: {g.map((p) => p.student_name).join(" e ")}{pacienteDaDupla && <span className="block text-xs text-muted-foreground">Paciente: {pacienteDaDupla.caso_json?.paciente?.nome || pacienteDaDupla.title} ({origemPaciente})</span>}</span>
+                      <span><b>{i < 0 ? "Sem dupla" : `Dupla ${i + 1}`}</b>: {g.map((p, k) => (
+                          <span key={p.id}>{k > 0 && " e "}{p.student_name}{!resp && <button type="button" className="ml-1 align-middle text-muted-foreground hover:text-destructive" aria-label={`Remover ${p.student_name}`} title="Remover da sala" onClick={() => removerAluno(p)}><Trash2 className="inline h-3.5 w-3.5" /></button>}</span>
+                        ))}{i < 0 && <span className="block text-xs text-muted-foreground">Esses alunos ainda não estão em dupla e não conseguem entrar na atividade. Remova-os ou importe de novo pelo quadro da Reconciliação.</span>}{i >= 0 && pacienteDaDupla && <span className="block text-xs text-muted-foreground">Paciente: {pacienteDaDupla.caso_json?.paciente?.nome || pacienteDaDupla.title} ({origemPaciente})</span>}</span>
                       <span className="flex items-center gap-2">
                         {g.some((p: any) => p.paciente_reserva) && (
                           <Badge variant="outline" title="Faltou à Reconciliação. Faz a Documentação com um paciente do sistema; a rubrica é a mesma.">
                             Paciente reserva{(() => { const id = g.find((p: any) => p.caso_reserva_id)?.caso_reserva_id; const t = (casos || []).find((c) => c.id === id)?.title; return t ? `: ${t}` : ""; })()}
                           </Badge>
                         )}
-                        {!resp && g.some((p: any) => p.paciente_reserva) && <Button size="sm" variant="ghost" aria-label="Remover aluno" onClick={() => removerReserva(g[0].id)}><Trash2 className="h-3.5 w-3.5" /></Button>}
                         {av?.confirmada && <Badge variant="secondary" title={`Rubrica ${Number(av.nota).toFixed(2)} · revisão recebida ${revisaoRecebida(i) == null ? "—" : revisaoRecebida(i)!.toFixed(2)}`}>Final {(notaFinalDocV2(Number(av.nota), revisaoRecebida(i)) ?? 0).toFixed(2).replace(".", ",")}/10{av.liberada ? " · liberada" : ""}</Badge>}
                         {resp && sala.usa_paciente && !resp.aconselhamento_concluido_at && <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Aconselhamento pendente</Badge>}
                         {resp ? <Badge className="gap-1"><CheckCircle2 className="h-3 w-3" />Enviada</Badge> : <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Pendente</Badge>}
