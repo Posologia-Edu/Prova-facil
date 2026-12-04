@@ -209,6 +209,27 @@ export default function DocumentationV2Sala() {
       {semPersona > 0 && <p className="rounded border border-warning/40 bg-warning/10 p-3 text-sm">{semPersona} caso(s) sem persona completa do paciente virtual. Complete abaixo (barreiras e mensagens-chave) antes de ativar.</p>}
       {semReferencia > 0 && <p className="rounded border border-warning/40 bg-warning/10 p-3 text-sm">{semReferencia} caso(s) sem conciliação de referência. O aluno precisa dela como base; preencha abaixo antes de ativar.</p>}
 
+      {(casos || []).some((c) => !c.caso_json) && (
+        <p className="rounded border border-warning/40 bg-warning/10 p-3 text-sm">Há caso(s) sem o dossiê v2 (vieram pelo botão da v1). Escolha a Reconciliação v2 de origem no quadro abaixo e clique em “Importar / atualizar”.</p>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="font-heading text-base font-medium">Importar da Reconciliação v2</CardTitle>
+          <p className="text-xs text-muted-foreground">Traz os casos com dossiê v2, a conciliação de referência de cada um e as duplas completas. Pode repetir sem duplicar: casos que vieram sem dossiê (pelo botão da v1) são atualizados.</p>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[16rem] flex-1">
+            <Label htmlFor="origem-recon">Sala de Reconciliação</Label>
+            <select id="origem-recon" value={origemId} onChange={(e) => setOrigemId(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
+              <option value="">Escolha a sala</option>
+              {(reconSalas || []).map((r: any) => <option key={r.id} value={r.id}>{r.title} (PIN {r.access_code})</option>)}
+            </select>
+          </div>
+          <Button onClick={importarDaRecon} disabled={!origemId || importando}>{importando ? "Importando..." : "Importar / atualizar"}</Button>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader><CardTitle className="font-heading text-base font-medium">Configuração</CardTitle></CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-4">
@@ -274,23 +295,6 @@ export default function DocumentationV2Sala() {
       <DocV2Lote respostas={(respostas || []).filter((r: any) => r.submitted_at)} corrigidas={new Set((avaliacoes || []).map((a: any) => a.response_id as string))}
         usaPaciente={!!sala.usa_paciente} extras={extras} referenciaDe={referenciaDe} nomeDe={nomeDupla}
         onFeito={() => qc.invalidateQueries({ queryKey: ["doc-v2-avaliacoes", roomId] })} />
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="font-heading text-base font-medium">Importar da Reconciliação v2</CardTitle>
-          <p className="text-xs text-muted-foreground">Traz os casos com dossiê v2, a conciliação de referência de cada um e as duplas completas. Pode repetir sem duplicar: casos que vieram sem dossiê (pelo botão da v1) são atualizados.</p>
-        </CardHeader>
-        <CardContent className="flex flex-wrap items-end gap-3">
-          <div className="min-w-[16rem] flex-1">
-            <Label htmlFor="origem-recon">Sala de Reconciliação</Label>
-            <select id="origem-recon" value={origemId} onChange={(e) => setOrigemId(e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
-              <option value="">Escolha a sala</option>
-              {(reconSalas || []).map((r: any) => <option key={r.id} value={r.id}>{r.title} (PIN {r.access_code})</option>)}
-            </select>
-          </div>
-          <Button onClick={importarDaRecon} disabled={!origemId || importando}>{importando ? "Importando..." : "Importar / atualizar"}</Button>
-        </CardContent>
-      </Card>
 
       <Card>
         <CardHeader>
