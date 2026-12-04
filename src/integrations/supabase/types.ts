@@ -6024,8 +6024,10 @@ export type Database = {
       }
       reconciliation_participants: {
         Row: {
+          caso_reserva_id: string | null
           created_at: string
           id: string
+          paciente_reserva: boolean
           pair_index: number
           pair_position: string
           participant_role: string
@@ -6037,8 +6039,10 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          caso_reserva_id?: string | null
           created_at?: string
           id?: string
+          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
@@ -6049,8 +6053,10 @@ export type Database = {
           student_name?: string
         }
         Update: {
+          caso_reserva_id?: string | null
           created_at?: string
           id?: string
+          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
@@ -6061,6 +6067,13 @@ export type Database = {
           student_name?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "reconciliation_participants_caso_reserva_id_fkey"
+            columns: ["caso_reserva_id"]
+            isOneToOne: false
+            referencedRelation: "reconciliation_clinical_cases"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "reconciliation_participants_room_id_fkey"
             columns: ["room_id"]
@@ -7198,9 +7211,11 @@ export type Database = {
           anamnesis_participant_id: string | null
           created_at: string
           id: string
+          paciente_reserva: boolean
           pair_index: number
           pair_position: string
           participant_role: string
+          reserva_case_index: number | null
           room_id: string
           status: string
           student_email: string | null
@@ -7211,9 +7226,11 @@ export type Database = {
           anamnesis_participant_id?: string | null
           created_at?: string
           id?: string
+          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
+          reserva_case_index?: number | null
           room_id: string
           status?: string
           student_email?: string | null
@@ -7223,9 +7240,11 @@ export type Database = {
           anamnesis_participant_id?: string | null
           created_at?: string
           id?: string
+          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
+          reserva_case_index?: number | null
           room_id?: string
           status?: string
           student_email?: string | null
@@ -7337,6 +7356,7 @@ export type Database = {
           created_at: string
           deleted_at: string | null
           description: string | null
+          fichas_reserva: NonNullable<Json>
           id: string
           is_archived: boolean
           schema_version: number
@@ -7353,6 +7373,7 @@ export type Database = {
           created_at?: string
           deleted_at?: string | null
           description?: string | null
+          fichas_reserva?: NonNullable<Json>
           id?: string
           is_archived?: boolean
           schema_version?: number
@@ -7368,6 +7389,7 @@ export type Database = {
           created_at?: string
           deleted_at?: string | null
           description?: string | null
+          fichas_reserva?: NonNullable<Json>
           id?: string
           is_archived?: boolean
           schema_version?: number
