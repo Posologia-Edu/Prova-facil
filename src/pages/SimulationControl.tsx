@@ -2,7 +2,7 @@ import FormAnswersView, { formatAnswerText } from "@/components/forms/FormAnswer
 import type { FormField } from "@/components/forms/types";
 import { notaDaRodada, notaDoRegistro } from "@/lib/anamnese-registro";
 import { RegistroScoring } from "@/components/simulation/RegistroScoring";
-import { montarRetornos } from "@/lib/anamnese-retorno-paciente";
+import { montarRetornos, retornoDaRodada } from "@/lib/anamnese-retorno-paciente";
 import { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,6 +18,9 @@ import { toast } from "@/hooks/use-toast";
 import { SimulationReportGenerator, type PairReport, type ReportSection } from "@/components/SimulationReportGenerator";
 import { ModuleControlHeader } from "@/components/simulation/ModuleControlHeader";
 import { MessageSquareText } from "lucide-react";
+import RoteiroDevolutiva from "@/components/simulation/RoteiroDevolutiva";
+import { RubricaMetodologia } from "@/components/simulation/RubricaMetodologia";
+import { RUBRICA_ANAMNESE } from "@/lib/rubrica-metodologia/anamnese";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { SimulationProgressPanel } from "@/components/simulation/SimulationProgressPanel";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -697,10 +700,12 @@ export default function SimulationControl() {
         <TabsListLine>
           <TabsTriggerLine value="monitoring"><Users className="h-4 w-4" />{t("sim_round")}</TabsTriggerLine>
           <TabsTriggerLine value="analytics"><BarChart3 className="h-4 w-4" />{t("sim_tab_analytics")}</TabsTriggerLine>
+          <TabsTriggerLine value="rubrica"><BookOpen className="h-4 w-4" />Rubrica e metodologia</TabsTriggerLine>
         </TabsListLine>
 
         {/* Monitoring Tab */}
         <TabsContent value="monitoring" className="mt-6 space-y-4">
+          <RoteiroDevolutiva />
           {rounds.length === 0 && students.length > 0 && (
             <Card className="border-primary/30 bg-brand-soft p-5 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
               <div className="space-y-1">
@@ -921,6 +926,10 @@ export default function SimulationControl() {
         </TabsContent>
 
         {/* Analytics Tab */}
+        <TabsContent value="rubrica" className="mt-6">
+          <RubricaMetodologia conteudo={RUBRICA_ANAMNESE} />
+        </TabsContent>
+
         <TabsContent value="analytics" className="mt-6 space-y-6">
           {analyticsData.studentSummaries.length > 0 ? (
             <>
@@ -1027,6 +1036,10 @@ export default function SimulationControl() {
                               return Array.isArray(f?.content_json) ? (f!.content_json as unknown as FormField[]) : [];
                             })()}
                             caseItem={fullCases[ra.caseIndex] || fullCases[0]}
+                            seguiuRoteiro={(() => {
+                              const f = forms.find((x: any) => x.form_type === "observer_eval");
+                              return retornoDaRodada(Array.isArray(f?.content_json) ? (f!.content_json as unknown as FormField[]) : [], (ra.obsResponse?.answers_json as Record<string, any> | undefined))?.seguiu_roteiro;
+                            })()}
                             onSaved={() => queryClient.invalidateQueries({ queryKey: ["simulation-responses", roomId] })}
                           />
                         )}

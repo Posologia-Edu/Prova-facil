@@ -58,7 +58,7 @@ serve(async (req) => {
     if (!sala || sala.schema_version !== 2) return forbidden(corsHeaders);
 
     const { data: partes } = await db.from("reconciliation_participants")
-      .select("id, pair_index, pair_position, student_name, student_email, soap_participant_id").eq("room_id", sala.id).eq("participant_role", "student");
+      .select("id, pair_index, pair_position, student_name, student_email, soap_participant_id, paciente_reserva, caso_reserva_id").eq("room_id", sala.id).eq("participant_role", "student");
     // E-mail sem diferenciar maiúsculas nem espaços (como na entrada da v1); com linhas repetidas, vale a que está em dupla.
     const eu: any = acharAluno(partes as any[], email);
     if (!eu) return forbidden(corsHeaders);
@@ -78,6 +78,9 @@ serve(async (req) => {
 
     // 1) Se a dupla já tem resposta, o caso gravado nela é o caso (não muda no meio do caminho).
     let caso: any = resp?.clinical_case_id ? lista.find((c: any) => c.id === resp.clinical_case_id) : null;
+    // 1b) Paciente reserva: o professor escolheu um caso do sistema para a dupla (alguém faltou ao SOAP).
+    const reservaId = (partes as any[]).filter((p: any) => p.pair_index === eu.pair_index).map((p: any) => p.caso_reserva_id).find(Boolean) || null;
+    if (!caso && reservaId) caso = lista.find((c: any) => c.id === reservaId) || null;
     // 2) Pelo paciente que a pessoa A da dupla atendeu (casos derivados de paciente virtual).
     if (!caso && lista.some((c: any) => c.caso_json?.origem_vp_id)) {
       const { data: dupla } = await db.from("reconciliation_participants")
@@ -115,6 +118,8 @@ serve(async (req) => {
         bpmh: enviada ? resp!.bpmh_json : null,
         fontes_abertas: resp?.fontes_json ?? null,
         prescricao,
+        // Alguém da dupla faltou ao SOAP: o caso é um paciente do sistema, escolhido pelo professor.
+        paciente_reserva: !!reservaId || !!eu.paciente_reserva,
         finalizada: !!resp?.submitted_at,
         respostas: resp?.submitted_at ? resp.answers_json : null,
       });

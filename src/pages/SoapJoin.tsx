@@ -75,6 +75,7 @@ export default function SoapJoin() {
   const [anamnesisAnswers, setAnamnesisAnswers] = useState<Record<string, any>>({});
   const [anamnesisFieldLabels, setAnamnesisFieldLabels] = useState<Record<string, string>>({});
   const [registro, setRegistro] = useState<any>(null);
+  const [pacienteReserva, setPacienteReserva] = useState(false);
   const [anamneseRotulada, setAnamneseRotulada] = useState<Record<string, any>>({});
   const [soapForm, setSoapForm] = useState<any>(null);
   const [peerForm, setPeerForm] = useState<any>(null);
@@ -165,6 +166,7 @@ export default function SoapJoin() {
     setAnamnesisAnswers(r.anamnesisAnswers || {});
     setAnamnesisFieldLabels(r.anamnesisFieldLabels || {});
     setRegistro(r.registro || null);
+    setPacienteReserva(!!r.pacienteReserva);
     setAnamneseRotulada(r.anamneseRotulada || {});
     setSoapForm(r.soapForm || null);
     setPeerForm(r.peerForm || null);
@@ -325,6 +327,7 @@ export default function SoapJoin() {
         answers={soapAnswers}
         setAnswers={setSoapAnswers}
         registro={registro}
+        pacienteReserva={pacienteReserva}
         patientName={patientName}
         draftLoaded={soapDraft.loaded}
         draftStatus={soapDraft.status}

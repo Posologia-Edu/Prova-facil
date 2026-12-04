@@ -8,6 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsListLine, TabsTriggerLine } from "@/components/ui/tabs";
+import SoapReservaPainel from "@/components/soap/SoapReservaPainel";
+import { RubricaMetodologia } from "@/components/simulation/RubricaMetodologia";
+import { RUBRICA_SOAP } from "@/lib/rubrica-metodologia/soap";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -554,6 +557,7 @@ export default function SoapControl() {
           <TabsTriggerLine value="admin">Notas do Admin</TabsTriggerLine>
           <TabsTriggerLine value="final"><Trophy className="h-4 w-4" />Notas Finais</TabsTriggerLine>
           {(room as any)?.schema_version === 2 && <TabsTriggerLine value="panorama">Panorama da turma</TabsTriggerLine>}
+          {(room as any)?.schema_version === 2 && <TabsTriggerLine value="rubrica">Rubrica e metodologia</TabsTriggerLine>}
         </TabsListLine>
 
         <TabsContent value="absent" className="mt-6 space-y-3">
@@ -580,6 +584,9 @@ export default function SoapControl() {
 
 
         <TabsContent value="pairs" className="mt-6 space-y-4">
+          {(room as any)?.schema_version === 2 && (
+            <SoapReservaPainel roomId={roomId!} anamnesisRoomId={(room as any)?.anamnesis_room_id ?? null} fichas={(room as any)?.fichas_reserva} participantes={participants as any[]} />
+          )}
           <div className="flex gap-2 flex-wrap">
             <Button onClick={formPairsAuto} disabled={unpaired.length < 2}>
               <Users className="h-4 w-4 mr-2" />Formar Duplas Automaticamente
@@ -783,6 +790,11 @@ export default function SoapControl() {
             </Card>
           )}
         </TabsContent>
+        {(room as any)?.schema_version === 2 && (
+          <TabsContent value="rubrica" className="mt-6">
+            <RubricaMetodologia conteudo={RUBRICA_SOAP} />
+          </TabsContent>
+        )}
         {(room as any)?.schema_version === 2 && (
           <TabsContent value="panorama" className="mt-6 space-y-4">
             <SoapV2Panorama roomId={roomId!} />

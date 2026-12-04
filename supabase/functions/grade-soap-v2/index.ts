@@ -105,7 +105,7 @@ serve(async (req) => {
     if (resp.target_participant_id) return json({ error: "Esta resposta é uma avaliação entre pares, não um SOAP" }, 400);
     if (!(await ownsRoom("soap_rooms", resp.room_id, userId))) return forbidden(corsHeaders);
 
-    const { data: room } = await db.from("soap_rooms").select("user_id, anamnesis_room_id, schema_version").eq("id", resp.room_id).maybeSingle();
+    const { data: room } = await db.from("soap_rooms").select("user_id, anamnesis_room_id, schema_version, fichas_reserva").eq("id", resp.room_id).maybeSingle();
     if (!room || room.schema_version !== 2) return json({ error: "Esta sala não é do SOAP v2" }, 400);
 
     const { data: anteriorRow } = await db.from("soap_v2_avaliacoes").select("confirmada").eq("response_id", response_id).maybeSingle();
@@ -117,11 +117,14 @@ serve(async (req) => {
     if (!soapTexto.replace(/\s/g, "")) return json({ error: "O SOAP está vazio" }, 400);
 
     const { data: aluno } = await db.from("soap_participants")
-      .select("student_email, student_name, anamnesis_participant_id").eq("id", resp.participant_id).maybeSingle();
+      .select("student_email, student_name, anamnesis_participant_id, paciente_reserva, reserva_case_index").eq("id", resp.participant_id).maybeSingle();
 
     // 3) O registro da anamnese, pelo vínculo (ou, na falta dele, pelo e-mail dentro da sala de anamnese vinculada).
-    let anamPid: string | null = aluno?.anamnesis_participant_id || null;
-    if (!anamPid && room.anamnesis_room_id && aluno?.student_email) {
+    // Paciente reserva: a ficha de atendimento (revisada pelo professor) faz o papel do registro, e o caso é o escolhido para o aluno.
+    const fichaReserva = aluno?.paciente_reserva && aluno?.reserva_case_index !== null && aluno?.reserva_case_index !== undefined && room.anamnesis_room_id
+      && (room.fichas_reserva as any)?.[String(aluno.reserva_case_index)]?.revisada ? (room.fichas_reserva as any)[String(aluno.reserva_case_index)] : null;
+    let anamPid: string | null = aluno?.paciente_reserva ? null : (aluno?.anamnesis_participant_id || null);
+    if (!aluno?.paciente_reserva && !anamPid && room.anamnesis_room_id && aluno?.student_email) {
       const { data: porEmail } = await db.from("simulation_participants").select("id")
         .eq("room_id", room.anamnesis_room_id).ilike("student_email", aluno.student_email.trim()).limit(1);
       anamPid = porEmail?.[0]?.id || null;
@@ -144,6 +147,12 @@ serve(async (req) => {
       }
     }
 
+    if (fichaReserva && fichaReserva.respostas && typeof fichaReserva.respostas === "object") {
+      simRoomId = room.anamnesis_room_id;
+      const { data: fa } = await db.from("simulation_forms").select("content_json").eq("room_id", simRoomId).in("form_type", ["anamnesis", "standard"]).limit(1).maybeSingle();
+      registroTexto = textoFormulario(Array.isArray(fa?.content_json) ? fa!.content_json : [], fichaReserva.respostas as Record<string, any>);
+    }
+
     // 4) O roteiro do caso: na rodada do registro, o paciente da mesma dupla traz o índice do caso.
     let caso: any = null;
     if (roundId && simRoomId && anamPid) {
@@ -155,6 +164,10 @@ serve(async (req) => {
         .eq("room_id", simRoomId).eq("form_type", "patient_script").limit(1);
       const cases = (ps?.[0]?.content_json as any)?.[0]?.cases;
       if (Array.isArray(cases) && cases.length) { const ic = indiceDoCaso(prof, pac, cases.length); caso = ic === null ? null : cases[ic] || null; }
+    }
+    if (fichaReserva && simRoomId) {
+      const { data: ps } = await db.from("simulation_forms").select("content_json").eq("room_id", simRoomId).eq("form_type", "patient_script").limit(1);
+      caso = (ps?.[0]?.content_json as any)?.[0]?.cases?.[aluno.reserva_case_index] || null;
     }
     const roteiroTexto = caso ? String(caso.script || "") : "";
 

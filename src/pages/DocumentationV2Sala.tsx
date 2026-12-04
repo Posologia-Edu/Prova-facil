@@ -18,6 +18,9 @@ import DocV2Panorama from "@/components/documentation/DocV2Panorama";
 import DocV2Lote from "@/components/documentation/DocV2Lote";
 import { sincronizarDaReconV2 } from "@/lib/doc-v2-importar";
 import DocV2OcorrenciaEditor from "@/components/documentation/DocV2OcorrenciaEditor";
+import PresencaCadeia from "@/components/simulation/PresencaCadeia";
+import { RubricaMetodologia } from "@/components/simulation/RubricaMetodologia";
+import { RUBRICA_DOC } from "@/lib/rubrica-metodologia/doc";
 import { ESQUEMAS_EXTRA, EXTRAS_DISPONIVEIS, extrasValidos, type ExtraId } from "@/lib/doc-v2-extras";
 
 type Conduta = ItemReferencia["conduta"];
@@ -395,6 +398,15 @@ export default function DocumentationV2Sala() {
             </ul>
           )}
         </CardContent>
+      </Card>
+
+      <PresencaCadeia docRoomId={roomId!} />
+
+      <Card>
+        <details>
+          <summary className="cursor-pointer list-none px-6 py-4 font-heading text-base font-medium">Rubrica e metodologia <span className="text-xs font-normal text-muted-foreground">(método de cada etapa, nota e critérios)</span></summary>
+          <CardContent><RubricaMetodologia conteudo={RUBRICA_DOC} /></CardContent>
+        </details>
       </Card>
     </div>
   );

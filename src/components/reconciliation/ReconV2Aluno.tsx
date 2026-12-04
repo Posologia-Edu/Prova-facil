@@ -31,6 +31,7 @@ type Estado = {
   fontes_abertas: Aberta[] | null;
   prescricao: ItemPrescricao[] | null;
   finalizada: boolean;
+  paciente_reserva?: boolean;
 };
 
 async function chamar(body: Record<string, unknown>) {
@@ -288,6 +289,12 @@ export default function ReconV2Aluno({ room, participant, accessCode, email }: P
             <CardContent className="max-h-[75vh] space-y-4 overflow-y-auto">
               {painel === "dossie" || !bpmhEnviada ? (
                 <>
+                  {estado?.paciente_reserva && (
+                    <div className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <p>Alguém da sua dupla não fez o SOAP, então esta atividade usa um paciente do sistema, escolhido pelo professor. A dupla é avaliada pelos mesmos critérios de todos.</p>
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <h2 className="font-heading text-lg font-medium">{caso.titulo}</h2>
                     <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{ROTULO_TRANSICAO[caso.transicao]}</Badge></div>

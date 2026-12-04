@@ -77,13 +77,13 @@ serve(async (req) => {
 
     const db = adminClient();
     const { data: salas } = await db.from("soap_rooms")
-      .select("id, access_code, title, status, schema_version, anamnesis_room_id, user_id")
+      .select("id, access_code, title, status, schema_version, anamnesis_room_id, user_id, fichas_reserva")
       .eq("access_code", access_code.trim().toLowerCase()).is("deleted_at", null).in("status", STATUS_LEITURA).limit(1);
     const sala = salas?.[0];
     if (!sala) return json({ ok: false, motivo: "sala" });
 
     const { data: todos } = await db.from("soap_participants")
-      .select("id, student_name, student_email, pair_index, pair_position, status, participant_role, anamnesis_participant_id").eq("room_id", sala.id);
+      .select("id, student_name, student_email, pair_index, pair_position, status, participant_role, anamnesis_participant_id, paciente_reserva, reserva_case_index").eq("room_id", sala.id);
     const alvo = email.trim().toLowerCase();
     // Com e-mail repetido, vale a linha que já está em dupla.
     const eu: any = acharAluno(todos as any[], alvo);
@@ -115,7 +115,11 @@ serve(async (req) => {
     if (action === "entrar") {
       if (eu.status === "waiting") await db.from("soap_participants").update({ status: "joined" }).eq("id", eu.id);
 
-      const anamPid = await resolverAnamnese(db, sala, eu);
+      // Paciente reserva: quem faltou à anamnese recebe a ficha de atendimento do caso que o professor escolheu, no lugar do registro.
+      const fichaReserva = eu.paciente_reserva && eu.reserva_case_index !== null && eu.reserva_case_index !== undefined && sala.anamnesis_room_id
+        && (sala.fichas_reserva as any)?.[String(eu.reserva_case_index)]?.revisada ? (sala.fichas_reserva as any)[String(eu.reserva_case_index)] : null;
+      // Reserva sem ficha revisada ainda: não procura registro nenhum (o aluno faltou), a tela avisa que a ficha ainda não foi liberada.
+      const anamPid = eu.paciente_reserva ? null : await resolverAnamnese(db, sala, eu);
       let patientName: string | null = null;
       let anamnesisAnswers: Record<string, any> = {};
       let anamnesisFieldLabels: Record<string, string> = {};
@@ -136,6 +140,12 @@ serve(async (req) => {
         }
         registro = await carregarRegistro(db, anamPid);
       }
+      if (fichaReserva) {
+        const { data: fa } = await db.from("simulation_forms").select("content_json").eq("room_id", sala.anamnesis_room_id).in("form_type", ["anamnesis", "standard"]).limit(1).maybeSingle();
+        if (Array.isArray(fa?.content_json) && fichaReserva.respostas && typeof fichaReserva.respostas === "object") {
+          registro = { fields: fa!.content_json, answers: fichaReserva.respostas, roomId: sala.anamnesis_room_id, submittedAt: null, ficha_reserva: true };
+        }
+      }
       // Anamnese com rótulos legíveis, para a correção por IA da v1.
       const anamneseRotulada: Record<string, any> = {};
       if (registro) {
@@ -153,7 +163,7 @@ serve(async (req) => {
 
       return json({
         ok: true, sala: salaPub, participante: { ...eu, anamnesis_participant_id: anamPid }, parceiro: parceiroPub,
-        patientName, anamnesisAnswers, anamnesisFieldLabels, registro, anamneseRotulada,
+        patientName, anamnesisAnswers, anamnesisFieldLabels, registro, anamneseRotulada, pacienteReserva: !!eu.paciente_reserva,
         soapForm, peerForm, soapEnviado: !!meuSoap, fasePar: par.fase, respostasParceiro: par.respostas_parceiro,
       });
     }

@@ -18,11 +18,13 @@ type Props = {
   response: { id: string; score?: number | null; answers_json?: any };
   anamneseFields: FormField[];
   caseItem?: { title?: string; script: string; roteiro?: unknown };
+  /** O que o observador marcou sobre o paciente ter seguido o roteiro. Só um sinal: não altera a nota. */
+  seguiuRoteiro?: string;
   onSaved: () => void;
 };
 
 /** Pontuação do registro escrito de uma rodada: o professor lê o registro e os pontos-chave do caso e pontua os 7 critérios. */
-export function RegistroScoring({ roomId, response, anamneseFields, caseItem, onSaved }: Props) {
+export function RegistroScoring({ roomId, response, anamneseFields, caseItem, seguiuRoteiro, onSaved }: Props) {
   const salvo = response.answers_json?._avaliacao_registro as AvaliacaoRegistro | undefined;
   const [respostas, setRespostas] = useState<Record<string, any>>(salvo?.respostas || {});
   const [comentario, setComentario] = useState(salvo?.comentario || "");
@@ -107,6 +109,11 @@ Confirmar mesmo assim?`)) return;
         )}
       </div>
 
+      {seguiuRoteiro && (
+        <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          <strong className="text-foreground">O observador marcou sobre o roteiro:</strong> {seguiuRoteiro}. Serve de contexto para ler o registro: se o paciente não seguiu o roteiro, parte do que o aluno deixou de registrar pode não ter sido revelado. Não altera a nota.
+        </p>
+      )}
       {caseItem && <ObserverScriptSummary caseItem={caseItem} />}
 
       <div className="grid gap-4 lg:grid-cols-2">

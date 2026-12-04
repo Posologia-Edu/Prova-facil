@@ -17,6 +17,8 @@ interface Props {
   setAnswers: (a: Record<string, any>) => void;
   /** Registro da anamnese do aluno, já entregue pelo servidor (null se não há vínculo ou o aluno não enviou). */
   registro: RegistroAnamnese | null;
+  /** Faltou à anamnese: o registro é a ficha de atendimento de um paciente do sistema, escolhida pelo professor. */
+  pacienteReserva?: boolean;
   patientName: string | null;
   draftLoaded: boolean;
   draftStatus: DraftStatus;
@@ -28,7 +30,7 @@ interface Props {
 // Tela do aluno no SOAP v2: registro da anamnese à esquerda (só leitura), SOAP em quatro passos à direita,
 // S e O pré-montados a partir do registro e verificador de coerência. O roteiro do paciente nunca passa por aqui.
 export default function SoapV2Workspace({
-  soapForm, answers, setAnswers, registro, patientName, draftLoaded, draftStatus, draftLastSavedAt, submitting, onSubmit,
+  soapForm, answers, setAnswers, registro, pacienteReserva, patientName, draftLoaded, draftStatus, draftLastSavedAt, submitting, onSubmit,
 }: Props) {
   const fields: FormField[] = Array.isArray(soapForm?.content_json) ? soapForm.content_json : [];
   const secoes = useMemo(() => getSections(fields).filter((s) => s.header), [fields]);
@@ -58,6 +60,13 @@ export default function SoapV2Workspace({
         <div className="text-center">
           <h1 className="font-heading text-2xl font-medium">SOAP v2</h1>
           <p className="text-muted-foreground">Confira o que veio do seu registro e faça a avaliação e o plano.</p>
+          {pacienteReserva && (
+            <p className="mx-auto mt-2 max-w-xl rounded-lg border border-primary/30 bg-primary/5 p-3 text-left text-sm" role="note">
+              {registro
+                ? "Você não fez a anamnese, então este SOAP usa a ficha de atendimento de um paciente do sistema, escolhida pelo professor. Ela ocupa o lugar do seu registro, e a avaliação usa os mesmos critérios de todos."
+                : "Você não fez a anamnese, então este SOAP usa um paciente do sistema. O professor ainda não liberou a ficha de atendimento: volte mais tarde."}
+            </p>
+          )}
           {patientName && <p className="mt-1 text-sm">Paciente simulado atendido: <strong>{patientName}</strong></p>}
         </div>
 

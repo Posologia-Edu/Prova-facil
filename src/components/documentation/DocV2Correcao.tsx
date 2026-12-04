@@ -1,3 +1,4 @@
+import AjudaConfirmarIA from "@/components/simulation/AjudaConfirmarIA";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Sparkles } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -166,6 +167,8 @@ Confirmar mesmo assim?`)) return;
           <ul className="list-disc pl-5">{dados!.alertas!.map((a, i) => <li key={i}>{a}</li>)}</ul>
         </div>
       )}
+
+      {dados && <AjudaConfirmarIA />}
 
       {dados && (
         <div className="space-y-3">

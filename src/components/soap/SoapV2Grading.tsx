@@ -1,3 +1,4 @@
+import AjudaConfirmarIA from "@/components/simulation/AjudaConfirmarIA";
 import { useEffect, useState } from "react";
 import { AlertTriangle, Sparkles } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -178,6 +179,7 @@ Confirmar mesmo assim?`)) return;
         </div>
       )}
 
+      <AjudaConfirmarIA />
       <FormRenderer fields={SOAP_V2_CRITERIOS} answers={respostas} onChange={setRespostas} showScores idPrefix={`sv-${response.id}-`} />
 
       {Object.keys(just).length > 0 && (

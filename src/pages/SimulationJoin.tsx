@@ -1,3 +1,4 @@
+import { PROFESSOR_V2 } from "@/lib/anamnese-v2-criterios";
 import FormAnswersView from "@/components/forms/FormAnswersView";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
@@ -1506,6 +1507,11 @@ export default function SimulationJoin() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                  {/* Só os domínios da avaliação do professor, sem notas nem critérios: o aluno sabe o que será observado. */}
+                  <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm" role="note">
+                    <p className="font-medium">O que será observado na entrevista</p>
+                    <p className="text-muted-foreground">{PROFESSOR_V2.map((d) => d.dominio).join(" · ")}. Também contam o registro escrito depois da entrevista e a ficha de um colega observador. Errar faz parte do treino.</p>
+                  </div>
                   {anamnesisForm ? (
                     <div className="border rounded-lg p-4 space-y-2">
                       <p className="text-sm font-semibold">{anamnesisForm.title || t("sim_form_anamnesis")}</p>

@@ -431,6 +431,9 @@ export default function Simulations() {
           actions={
             <>
               <SystemPromptViewer toolKey="simulations" />
+              <Button variant="outline" onClick={() => navigate("/simulations/cadeia")}>
+                <FileText className="h-4 w-4" />Rubrica da cadeia
+              </Button>
               <Button variant="outline" onClick={() => navigate("/simulations/aggregator")}>
                 <BarChart3 className="h-4 w-4" />Agregador de notas
               </Button>

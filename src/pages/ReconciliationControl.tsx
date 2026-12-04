@@ -8,6 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsListLine, TabsTriggerLine } from "@/components/ui/tabs";
+import PresencaCadeia from "@/components/simulation/PresencaCadeia";
+import { RubricaMetodologia } from "@/components/simulation/RubricaMetodologia";
+import { RUBRICA_RECON } from "@/lib/rubrica-metodologia/recon";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -259,6 +262,18 @@ export default function ReconciliationControl() {
     return String(value || "—");
   };
 
+  // Paciente reserva (v2): quem faltou ao SOAP faz a Reconciliação com um paciente do sistema escolhido pelo professor.
+  const marcarReserva = async (participantId: string, valor: boolean) => {
+    const { error } = await (supabase as any).from("reconciliation_participants").update({ paciente_reserva: valor }).eq("id", participantId);
+    if (error) { toast({ title: "Não foi possível salvar", description: error.message, variant: "destructive" }); return; }
+    queryClient.invalidateQueries({ queryKey: ["reconciliation-participants", roomId] });
+  };
+  const escolherCasoReserva = async (pairIdx: number, casoId: string) => {
+    const { error } = await (supabase as any).from("reconciliation_participants").update({ caso_reserva_id: casoId || null }).eq("room_id", roomId!).eq("pair_index", pairIdx).eq("participant_role", "student");
+    if (error) { toast({ title: "Não foi possível salvar", description: error.message, variant: "destructive" }); return; }
+    queryClient.invalidateQueries({ queryKey: ["reconciliation-participants", roomId] });
+  };
+
   const pairNames = (pairIdx: number) => {
     const pair = pairs[pairIdx];
     if (!pair) return `Dupla ${pairIdx + 1}`;
@@ -353,6 +368,7 @@ export default function ReconciliationControl() {
           <TabsTriggerLine value="responses"><FileText className="h-4 w-4" />Respostas</TabsTriggerLine>
           <TabsTriggerLine value="grading"><BarChart3 className="h-4 w-4" />Avaliação</TabsTriggerLine>
           {isV2 && <TabsTriggerLine value="panorama"><BarChart3 className="h-4 w-4" />Panorama da turma</TabsTriggerLine>}
+          {isV2 && <TabsTriggerLine value="rubrica">Rubrica e metodologia</TabsTriggerLine>}
         </TabsListLine>
 
         {/* Participants */}
@@ -382,6 +398,7 @@ export default function ReconciliationControl() {
           {room?.status === "completed" && (
             <Badge variant="secondary" className="text-sm">Sala concluída</Badge>
           )}
+          {isV2 && <PresencaCadeia reconRoomId={roomId!} />}
           <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
             {Object.entries(pairs).map(([idx, pair]) => {
               const pairIdx = Number(idx);
@@ -398,8 +415,31 @@ export default function ReconciliationControl() {
                   </CardHeader>
                   <CardContent>
                     {pair.map((p: any) => (
-                      <p key={p.id} className="text-sm">{p.student_name}</p>
+                      <p key={p.id} className="text-sm">{p.student_name}{p.paciente_reserva && <Badge variant="outline" className="ml-2" title="Faltou ao SOAP. A rubrica e a nota são as mesmas.">Reserva</Badge>}</p>
                     ))}
+                    {isV2 && !hasResponse && room?.status !== "completed" && (
+                      <details className="mt-3 text-xs">
+                        <summary className="cursor-pointer text-muted-foreground">Paciente reserva</summary>
+                        <div className="mt-2 space-y-2">
+                          <p className="text-muted-foreground">Marque quem faltou ao SOAP e escolha o paciente do sistema que a dupla vai atender.</p>
+                          {pair.map((p: any) => (
+                            <label key={p.id} className="flex items-center gap-2">
+                              <input type="checkbox" checked={!!p.paciente_reserva} onChange={(e) => marcarReserva(p.id, e.target.checked)} />
+                              {p.student_name} faltou ao SOAP
+                            </label>
+                          ))}
+                          <select
+                            aria-label={`Paciente reserva da dupla ${pairIdx + 1}`}
+                            value={pair.find((p: any) => p.caso_reserva_id)?.caso_reserva_id || ""}
+                            onChange={(e) => escolherCasoReserva(pairIdx, e.target.value)}
+                            className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                          >
+                            <option value="">Sem escolha (regra de sempre)</option>
+                            {clinicalCases.filter((c: any) => c.caso_json).map((c: any) => <option key={c.id} value={c.id}>{c.title}</option>)}
+                          </select>
+                        </div>
+                      </details>
+                    )}
                   </CardContent>
                 </Card>
               );
@@ -609,6 +649,11 @@ export default function ReconciliationControl() {
         {isV2 && (
           <TabsContent value="panorama" className="mt-6 space-y-4">
             <ReconV2Panorama roomId={roomId!} />
+          </TabsContent>
+        )}
+        {isV2 && (
+          <TabsContent value="rubrica" className="mt-6">
+            <RubricaMetodologia conteudo={RUBRICA_RECON} />
           </TabsContent>
         )}
       </Tabs>

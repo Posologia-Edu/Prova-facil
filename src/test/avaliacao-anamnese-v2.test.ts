@@ -15,8 +15,8 @@ describe("avaliação da anamnese v2", () => {
     expect(somaPesos(prof)).toBe(10);
   });
 
-  it("observador: 15 critérios, Sim = peso cheio, Parcial = metade exata, Não = zero", () => {
-    expect(pontuaveis(obs)).toHaveLength(15);
+  it("observador: 16 critérios, Sim = peso cheio, Parcial = metade exata, Não = zero", () => {
+    expect(pontuaveis(obs)).toHaveLength(16);
     expect(soma(obs, () => "Sim")).toBeCloseTo(10, 10);
     expect(soma(obs, () => "Parcial")).toBeCloseTo(5, 10);
     expect(soma(obs, () => "Não")).toBe(0);
