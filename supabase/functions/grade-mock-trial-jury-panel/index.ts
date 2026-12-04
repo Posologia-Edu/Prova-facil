@@ -1,12 +1,14 @@
 // Edge function: grade-mock-trial-jury-panel
-// Avalia, via IA, o desempenho do GRUPO DE JURADOS (júri técnico) em um caso de Júri Simulado.
-// Critérios: (1) capacidade de interrogação (esclarecer pontos importantes)
-//            (2) capacidade de julgamento justo (ponderar provas, argumentos e contra-argumentos).
-// Compara: respostas do júri × argumentos da acusação × argumentos da defesa × processo.
+// Avalia, via IA, o desempenho do GRUPO DE JURADOS (júri técnico) em um caso de Júri Simulado (rubrica v2).
+// Critérios (pesos em _shared/mock-trial-rubrics.ts): qualidade das perguntas, ponderação equilibrada, fundamentação do veredito.
+// A IA recebe o processo inteiro, o gabarito do professor, as anotações do juiz (que registram as perguntas feitas em voz alta)
+// e os envios do júri, da acusação e da defesa. A nota geral é calculada aqui. A nota final do júri combina esta com a do professor.
 // Persiste em mock_trial_evaluations com evaluator_type='ai_jury_panel', evaluated_role='jury'.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { AI_JURY_CRITERIA, SCORE_BANDS, weightedCriteriaScore } from "../_shared/mock-trial-rubrics.ts";
+import { DATA_NOTICE, formatResponses, rubricToPrompt, saveAiEvaluations, validateEvaluationCall } from "../_shared/mock-trial-ai.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -51,6 +53,15 @@ Deno.serve(async (req) => {
     const juryAssign = assignments?.find((a: any) => a.role === "jury");
     if (!juryAssign) throw new Error("Este processo não tem grupo de júri técnico distribuído.");
 
+    const { data: groups } = await sb
+      .from("mock_trial_groups")
+      .select("*")
+      .eq("mock_trial_id", caseRow.mock_trial_id);
+    const groupName = (id: string) => {
+      const g: any = (groups || []).find((x: any) => x.id === id);
+      return g ? g.name || `Grupo ${g.group_number}` : "grupo";
+    };
+
     const { data: forms } = await sb
       .from("mock_trial_forms")
       .select("*")
@@ -66,116 +77,130 @@ Deno.serve(async (req) => {
       return (responses || []).filter((r: any) => formIds.includes(r.form_id));
     };
 
-    const juryResponses = responsesByRole("jury");
-    const prosecutionResponses = responsesByRole("prosecution");
-    const defenseResponses = responsesByRole("defense");
-
-    if (juryResponses.length === 0) {
+    if (responsesByRole("jury").length === 0) {
       throw new Error("Nenhum jurado enviou formulário ainda.");
     }
 
-    const summarize = (rows: any[]) =>
-      rows.map((r: any) => ({
-        aluno: r.student_name || "?",
-        respostas: r.response_json,
-      }));
+    const text = (role: string) => formatResponses(responsesByRole(role), forms || [], groupName);
 
-    const prompt = `Você é um avaliador imparcial responsável por avaliar o desempenho do JÚRI TÉCNICO em um Júri Simulado clínico-jurídico.
+    const gabarito = [
+      caseRow.learning_objectives ? `OBJETIVOS E PLACAR DE FATOS (inclui os FATOS-ÂNCORA):\n${caseRow.learning_objectives}` : "",
+      caseRow.teacher_guide ? `GUIA DO PROFESSOR:\n${caseRow.teacher_guide}` : "",
+    ].filter(Boolean).join("\n\n") || "(o processo não tem gabarito cadastrado)";
 
-Sua tarefa: atribuir uma nota global 0–10 ao GRUPO DE JURADOS, com base em DOIS critérios:
-1. CAPACIDADE DE INTERROGAÇÃO — o júri buscou esclarecer pontos importantes do caso? As perguntas, observações e dúvidas registradas demonstram atenção, profundidade técnica e foco no que importa?
-2. CAPACIDADE DE JULGAMENTO JUSTO — o júri ponderou de forma equilibrada as PROVAS do processo, os ARGUMENTOS da acusação e os CONTRA-ARGUMENTOS da defesa (e vice-versa)? A decisão é coerente com o que foi efetivamente apresentado, sem viés indevido?
+    const prompt = `Você é um avaliador imparcial responsável por avaliar o desempenho do JÚRI TÉCNICO em um Júri Simulado clínico-jurídico de Farmácia.
+Atribua notas de 0 a 10 a cada critério abaixo. A nota geral é calculada pelo sistema com os pesos indicados: devolva só os critérios e o feedback.
+
+${DATA_NOTICE}
+
+RÉGUA (vale para todos os critérios): ${SCORE_BANDS.map((b) => `${b.range} ${b.name}`).join(" · ")}. Use os quatro níveis; evite concentrar todas as notas entre 7 e 8.
+
+RUBRICA:
+${rubricToPrompt(AI_JURY_CRITERIA)}
 
 PRINCÍPIOS:
-- Compare CRITICAMENTE as respostas do júri com o que acusação e defesa entregaram em seus formulários e com o processo.
-- Um júri que ignora evidências fortes ou despreza contra-argumentos relevantes deve ser pontuado mais baixo em "julgamento justo".
-- Um júri que faz observações superficiais, sem buscar esclarecer dúvidas técnicas, deve ser pontuado mais baixo em "capacidade de interrogação".
-- Justifique a nota com 3-6 frases em 2ª pessoa do plural ("Vocês..."), em tom de feedback formativo, citando o que sustenta cada critério.
+- Compare CRITICAMENTE o que o júri registrou com o que acusação e defesa entregaram e com o processo.
+- O júri não é avaliado por ter "acertado" o veredito, e sim por ter decidido com base nas provas. Use o gabarito só como referência do que era decisivo ou ambíguo.
+- As perguntas feitas em voz alta aparecem nas anotações do juiz e nos envios. Se o júri só registrou observações superficiais ou não registrou perguntas, a nota de "qualidade das perguntas" deve ser baixa.
+- Um júri que ignora evidências fortes ou despreza contra-argumentos relevantes pontua baixo em "ponderação equilibrada".
+- Justifique com 3 a 6 frases em 2ª pessoa do plural ("Vocês..."), em tom de feedback formativo, citando o que sustenta cada critério.
 
 === CASO ===
 Título: ${caseRow.title}
 Número: ${caseRow.case_number || "-"}
 
-PROCESSO COMPLETO:
-${(caseRow.process_content || "").slice(0, 10000)}
+<processo>
+${caseRow.process_content || "(sem texto)"}
+</processo>
 
-=== RESPOSTAS DO JÚRI TÉCNICO ===
-${JSON.stringify(summarize(juryResponses), null, 2).slice(0, 5000)}
+<gabarito_do_professor>
+${gabarito}
+</gabarito_do_professor>
 
-=== ARGUMENTAÇÃO DA ACUSAÇÃO ===
-${JSON.stringify(summarize(prosecutionResponses), null, 2).slice(0, 4000)}
+<anotacoes_do_juiz>
+${session.judge_notes || "(sem anotações)"}
+</anotacoes_do_juiz>
 
-=== ARGUMENTAÇÃO DA DEFESA ===
-${JSON.stringify(summarize(defenseResponses), null, 2).slice(0, 4000)}
+<envios_do_juri_tecnico grupo="${groupName(juryAssign.group_id)}">
+${text("jury")}
+</envios_do_juri_tecnico>
+
+<envios_da_acusacao>
+${text("prosecution")}
+</envios_da_acusacao>
+
+<envios_da_defesa>
+${text("defense")}
+</envios_da_defesa>
 
 Retorne via tool call a avaliação estruturada do júri técnico.`;
 
-    const { response: aiResp } = await callAiWithFallback({
-        model: "pro",
-        messages: [
-          { role: "system", content: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas." },
-          { role: "user", content: prompt },
-        ],
-        tools: [{
-          type: "function",
-          function: {
-            name: "submit_jury_evaluation",
-            description: "Envia avaliação final do grupo de Júri Técnico.",
-            parameters: {
-              type: "object",
-              properties: {
-                score: { type: "number", minimum: 0, maximum: 10, description: "Nota global 0-10 (média dos critérios)." },
-                criteria: {
-                  type: "object",
-                  properties: {
-                    capacidade_interrogacao: { type: "number", minimum: 0, maximum: 10 },
-                    julgamento_justo: { type: "number", minimum: 0, maximum: 10 },
-                  },
-                  required: ["capacidade_interrogacao", "julgamento_justo"],
-                  additionalProperties: false,
-                },
-                feedback: { type: "string", description: "Feedback formativo em 2ª pessoa do plural." },
+    const { response: aiResp, provider, model } = await callAiWithFallback({
+      model: "pro",
+      messages: [
+        { role: "system", content: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas." },
+        { role: "user", content: prompt },
+      ],
+      tools: [{
+        type: "function",
+        function: {
+          name: "submit_jury_evaluation",
+          description: "Envia a avaliação por critério do grupo de Júri Técnico.",
+          parameters: {
+            type: "object",
+            properties: {
+              criteria: {
+                type: "object",
+                properties: Object.fromEntries(AI_JURY_CRITERIA.map((c) => [c.id, { type: "number", minimum: 0, maximum: 10 }])),
+                required: AI_JURY_CRITERIA.map((c) => c.id),
+                additionalProperties: false,
               },
-              required: ["score", "criteria", "feedback"],
-              additionalProperties: false,
+              feedback: { type: "string", description: "Feedback formativo em 2ª pessoa do plural." },
             },
+            required: ["criteria", "feedback"],
+            additionalProperties: false,
           },
-        }],
-        tool_choice: { type: "function", function: { name: "submit_jury_evaluation" } },
+        },
+      }],
+      tool_choice: { type: "function", function: { name: "submit_jury_evaluation" } },
+      validate: (data: any) => validateEvaluationCall(data, [{ key: null, criteria: AI_JURY_CRITERIA }]),
     });
 
     if (!aiResp.ok) {
       const errText = await aiResp.text();
-      console.error("Gemini error:", aiResp.status, errText);
+      console.error("IA error:", aiResp.status, errText);
       if (aiResp.status === 429) {
         return new Response(JSON.stringify({ error: "Limite de requisições atingido. Tente novamente em instantes." }), { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
-      throw new Error(`IA (Gemini): ${aiResp.status}`);
+      throw new Error(`IA: ${aiResp.status}`);
     }
 
     const aiData = await aiResp.json();
     const toolCall = aiData?.choices?.[0]?.message?.tool_calls?.[0];
     if (!toolCall) throw new Error("IA não retornou avaliação estruturada");
-    const evaluation = JSON.parse(toolCall.function.arguments);
+    const raw = JSON.parse(toolCall.function.arguments);
 
-    const { error: upErr } = await sb
-      .from("mock_trial_evaluations")
-      .upsert({
-        session_id,
-        case_id: caseRow.id,
-        group_id: juryAssign.group_id,
-        evaluated_role: "jury",
-        evaluator_type: "ai_jury_panel",
-        score: evaluation.score,
-        max_score: 10,
-        criteria_json: evaluation.criteria,
-        feedback: evaluation.feedback,
-        ai_generated: true,
-      }, { onConflict: "case_id,group_id,evaluator_type" });
+    const score = weightedCriteriaScore(raw.criteria, AI_JURY_CRITERIA);
+    if (score == null) throw new Error("IA devolveu critérios inválidos");
+    const criteria: Record<string, number> = {};
+    for (const c of AI_JURY_CRITERIA) criteria[c.id] = Number(raw.criteria[c.id]);
+    const evaluation = { score, criteria, feedback: String(raw.feedback).trim() };
 
-    if (upErr) throw upErr;
+    await saveAiEvaluations(sb, [{
+      session_id,
+      case_id: caseRow.id,
+      group_id: juryAssign.group_id,
+      evaluated_role: "jury",
+      evaluator_type: "ai_jury_panel",
+      score: evaluation.score,
+      max_score: 10,
+      criteria_json: evaluation.criteria,
+      feedback: evaluation.feedback,
+      ai_generated: true,
+      edited_by_teacher: false,
+    }], { provider, model });
 
-    return new Response(JSON.stringify({ ok: true, evaluation }), {
+    return new Response(JSON.stringify({ ok: true, evaluation, provider, model }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e) {

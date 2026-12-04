@@ -17,7 +17,7 @@ interface Props {
   caseId: string;
   groupId: string;
   groupLabel: string;
-  evaluatedRole: "prosecution" | "defense";
+  evaluatedRole: "prosecution" | "defense" | "jury";
   evaluatorType: "judge" | "teacher";
   evaluatorName?: string;
   fields: FormField[];
@@ -95,7 +95,7 @@ export function MockTrialEvaluationForm({
         <div className="flex items-center justify-between flex-wrap gap-2">
           <CardTitle className="font-heading text-lg font-medium flex items-center gap-2">
             <Badge
-              variant={evaluatedRole === "prosecution" ? "destructive" : "default"}
+              variant={evaluatedRole === "prosecution" ? "destructive" : evaluatedRole === "jury" ? "secondary" : "default"}
             >
               {ROLE_LABELS[evaluatedRole]}
             </Badge>

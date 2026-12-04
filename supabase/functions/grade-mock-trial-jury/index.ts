@@ -1,10 +1,14 @@
 // Edge function: grade-mock-trial-jury
-// Avalia, via IA, a argumentação de Acusação e Defesa de um caso de Júri Simulado,
-// comparando: respostas dos jurados × respostas dos próprios grupos × processo + evidências.
-// Persiste resultados em mock_trial_evaluations (evaluator_type='ai_jury').
+// Avalia, via IA, a argumentação de Acusação e Defesa de um caso de Júri Simulado (rubrica v2).
+// A IA recebe: o processo INTEIRO, o gabarito do professor (objetivos com os fatos-âncora e o guia), as anotações do juiz,
+// as respostas dos jurados e as respostas dos dois grupos, já com os rótulos das perguntas.
+// A IA devolve só os critérios; a nota geral é calculada aqui com os pesos de _shared/mock-trial-rubrics.ts.
+// Persiste em mock_trial_evaluations (evaluator_type='ai_jury') com provedor e modelo.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { AI_ADVOCACY_CRITERIA, SCORE_BANDS, weightedCriteriaScore } from "../_shared/mock-trial-rubrics.ts";
+import { DATA_NOTICE, formatResponses, rubricToPrompt, saveAiEvaluations, validateEvaluationCall } from "../_shared/mock-trial-ai.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -14,6 +18,23 @@ const corsHeaders = {
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+const criteriaSchema = {
+  type: "object",
+  properties: Object.fromEntries(AI_ADVOCACY_CRITERIA.map((c) => [c.id, { type: "number", minimum: 0, maximum: 10 }])),
+  required: AI_ADVOCACY_CRITERIA.map((c) => c.id),
+  additionalProperties: false,
+};
+
+const sideSchema = {
+  type: "object",
+  properties: {
+    criteria: criteriaSchema,
+    feedback: { type: "string", description: "2 a 4 frases que justificam as notas, citando o que no processo ou nos envios sustenta cada uma." },
+  },
+  required: ["criteria", "feedback"],
+  additionalProperties: false,
+};
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -53,6 +74,11 @@ Deno.serve(async (req) => {
       .select("*")
       .eq("mock_trial_id", caseRow.mock_trial_id);
 
+    const groupName = (id: string) => {
+      const g: any = (groups || []).find((x: any) => x.id === id);
+      return g ? g.name || `Grupo ${g.group_number}` : "grupo";
+    };
+
     const findGroupByRole = (role: string) =>
       assignments?.find((a: any) => a.role === role);
 
@@ -80,148 +106,144 @@ Deno.serve(async (req) => {
       return (responses || []).filter((r: any) => formIds.includes(r.form_id));
     };
 
-    const juryResponses = responsesByRole("jury");
-    const prosecutionResponses = responsesByRole("prosecution");
-    const defenseResponses = responsesByRole("defense");
+    const text = (role: string) => formatResponses(responsesByRole(role), forms || [], groupName);
 
-    const summarizeResponses = (rows: any[]) =>
-      rows.map((r: any) => ({
-        grupo: r.group_id,
-        aluno: r.student_name || "?",
-        respostas: r.response_json,
-      }));
+    const gabarito = [
+      caseRow.learning_objectives ? `OBJETIVOS E PLACAR DE FATOS (inclui os FATOS-ÂNCORA):\n${caseRow.learning_objectives}` : "",
+      caseRow.teacher_guide ? `GUIA DO PROFESSOR (alegações finais ocultas e pontos de atenção):\n${caseRow.teacher_guide}` : "",
+    ].filter(Boolean).join("\n\n") || "(o processo não tem gabarito cadastrado: avalie a cobertura dos fatos-âncora pelo que o processo permite concluir)";
 
-    const prompt = `Você é um avaliador imparcial de um Júri Simulado clínico-jurídico.
-Sua tarefa: atribuir uma nota 0–10 para a ACUSAÇÃO e outra 0–10 para a DEFESA, com base em:
-1. O CONTEÚDO DO PROCESSO (prontuário, exames, depoimentos, evidências);
-2. As respostas dos próprios grupos (suas argumentações via formulário);
-3. As respostas dos JURADOS (que assistiram à sessão e marcaram suas impressões);
-4. As EVIDÊNCIAS CIENTÍFICAS e diretrizes clínicas relevantes ao caso.
+    const prompt = `Você é um avaliador imparcial de um Júri Simulado clínico-jurídico de Farmácia.
+Atribua notas de 0 a 10, critério por critério, para a ACUSAÇÃO e para a DEFESA. A nota geral é calculada pelo sistema com os pesos abaixo: devolva só os critérios e o feedback.
+
+${DATA_NOTICE}
+
+RÉGUA (vale para todos os critérios): ${SCORE_BANDS.map((b) => `${b.range} ${b.name}`).join(" · ")}. Use os quatro níveis; evite concentrar todas as notas entre 7 e 8.
+
+RUBRICA:
+${rubricToPrompt(AI_ADVOCACY_CRITERIA)}
 
 PRINCÍPIOS:
-- Nem sempre o júri tem razão. Se os jurados favoreceram um lado mas as evidências apontam o contrário, isso deve ser pesado.
-- Argumentos clinicamente sólidos e bem fundamentados em evidência valem mais.
-- Coerência com o processo é essencial.
-- Justifique cada nota com 2-4 frases citando o que sustenta a pontuação.
+- Avalie o que o grupo ESCREVEU e fez no processo, não a popularidade da tese. Não existe critério de alinhamento com o júri: o júri nem sempre tem razão.
+- Compare cada argumento com o processo e com o gabarito do professor. O gabarito é só referência para você: não o cite como "gabarito" no feedback.
+- Se um lado não enviou nada, dê as menores notas que o registro permitir, diga isso no feedback e não invente conteúdo.
+- Os dois lados são avaliados na mesma régua, na mesma chamada, para que a comparação seja justa.
+- Justifique com 2 a 4 frases por lado, citando o que sustenta as notas.
 
 === CASO ===
 Título: ${caseRow.title}
 Número: ${caseRow.case_number}
 
-PROCESSO COMPLETO:
-${(caseRow.process_content || "").slice(0, 12000)}
+<processo>
+${caseRow.process_content || "(sem texto)"}
+</processo>
 
-=== RESPOSTAS DOS JURADOS ===
-${JSON.stringify(summarizeResponses(juryResponses), null, 2).slice(0, 4000)}
+<gabarito_do_professor>
+${gabarito}
+</gabarito_do_professor>
 
-=== ARGUMENTAÇÃO DA ACUSAÇÃO ===
-${JSON.stringify(summarizeResponses(prosecutionResponses), null, 2).slice(0, 4000)}
+<anotacoes_do_juiz>
+${session.judge_notes || "(sem anotações)"}
+</anotacoes_do_juiz>
 
-=== ARGUMENTAÇÃO DA DEFESA ===
-${JSON.stringify(summarizeResponses(defenseResponses), null, 2).slice(0, 4000)}
+<envios_dos_jurados>
+${text("jury")}
+</envios_dos_jurados>
+
+<envios_da_acusacao grupo="${groupName(prosecutionAssign.group_id)}">
+${text("prosecution")}
+</envios_da_acusacao>
+
+<envios_da_defesa grupo="${groupName(defenseAssign.group_id)}">
+${text("defense")}
+</envios_da_defesa>
 
 Retorne via tool call sua avaliação estruturada.`;
 
-    const { response: aiResp } = await callAiWithFallback({
-          model: "pro",
-          messages: [
-            {
-              role: "system",
-              content:
-                "Você avalia desempenhos de Júri Simulado clínico de forma rigorosa, justa e baseada em evidências.",
-            },
-            { role: "user", content: prompt },
-          ],
-          tools: [
-            {
-              type: "function",
-              function: {
-                name: "submit_evaluation",
-                description: "Envia avaliação final de Acusação e Defesa.",
-                parameters: {
-                  type: "object",
-                  properties: {
-                    prosecution: {
-                      type: "object",
-                      properties: {
-                        score: { type: "number", minimum: 0, maximum: 10 },
-                        criteria: {
-                          type: "object",
-                          properties: {
-                            coerencia_processo: { type: "number", minimum: 0, maximum: 10 },
-                            uso_evidencia: { type: "number", minimum: 0, maximum: 10 },
-                            forca_argumentativa: { type: "number", minimum: 0, maximum: 10 },
-                            alinhamento_juri: { type: "number", minimum: 0, maximum: 10 },
-                          },
-                          required: ["coerencia_processo", "uso_evidencia", "forca_argumentativa", "alinhamento_juri"],
-                          additionalProperties: false,
-                        },
-                        feedback: { type: "string" },
-                      },
-                      required: ["score", "criteria", "feedback"],
-                      additionalProperties: false,
-                    },
-                    defense: {
-                      type: "object",
-                      properties: {
-                        score: { type: "number", minimum: 0, maximum: 10 },
-                        criteria: {
-                          type: "object",
-                          properties: {
-                            coerencia_processo: { type: "number", minimum: 0, maximum: 10 },
-                            uso_evidencia: { type: "number", minimum: 0, maximum: 10 },
-                            forca_argumentativa: { type: "number", minimum: 0, maximum: 10 },
-                            alinhamento_juri: { type: "number", minimum: 0, maximum: 10 },
-                          },
-                          required: ["coerencia_processo", "uso_evidencia", "forca_argumentativa", "alinhamento_juri"],
-                          additionalProperties: false,
-                        },
-                        feedback: { type: "string" },
-                      },
-                      required: ["score", "criteria", "feedback"],
-                      additionalProperties: false,
-                    },
-                  },
-                  required: ["prosecution", "defense"],
-                  additionalProperties: false,
+    const { response: aiResp, provider, model } = await callAiWithFallback({
+      model: "pro",
+      messages: [
+        {
+          role: "system",
+          content:
+            "Você avalia desempenhos de Júri Simulado clínico de forma rigorosa, justa e baseada em evidências.",
+        },
+        { role: "user", content: prompt },
+      ],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "submit_evaluation",
+            description: "Envia a avaliação por critério de Acusação e Defesa.",
+            parameters: {
+              type: "object",
+              properties: {
+                prosecution: sideSchema,
+                defense: sideSchema,
+                leitura_do_juri: {
+                  type: "string",
+                  description: "Uma a duas frases: o veredito e as respostas dos jurados foram coerentes com as provas? Informação para o professor, não entra na nota.",
                 },
               },
+              required: ["prosecution", "defense"],
+              additionalProperties: false,
             },
-          ],
-          tool_choice: { type: "function", function: { name: "submit_evaluation" } },
+          },
+        },
+      ],
+      tool_choice: { type: "function", function: { name: "submit_evaluation" } },
+      validate: (data: any) =>
+        validateEvaluationCall(data, [
+          { key: "prosecution", criteria: AI_ADVOCACY_CRITERIA },
+          { key: "defense", criteria: AI_ADVOCACY_CRITERIA },
+        ]),
     });
 
     if (!aiResp.ok) {
       const errText = await aiResp.text();
-      console.error("Gemini error:", aiResp.status, errText);
+      console.error("IA error:", aiResp.status, errText);
       if (aiResp.status === 429) {
         return new Response(
           JSON.stringify({ error: "Limite de requisições atingido. Tente novamente em instantes." }),
           { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
-      throw new Error(`IA (Gemini): ${aiResp.status}`);
+      throw new Error(`IA: ${aiResp.status}`);
     }
 
     const aiData = await aiResp.json();
     const toolCall = aiData?.choices?.[0]?.message?.tool_calls?.[0];
     if (!toolCall) throw new Error("IA não retornou avaliação estruturada");
 
-    const evaluation = JSON.parse(toolCall.function.arguments);
+    const raw = JSON.parse(toolCall.function.arguments);
+    const leitura = typeof raw.leitura_do_juri === "string" ? raw.leitura_do_juri.trim() : "";
+
+    const build = (side: any) => {
+      const score = weightedCriteriaScore(side.criteria, AI_ADVOCACY_CRITERIA);
+      if (score == null) throw new Error("IA devolveu critérios inválidos");
+      const criteria: Record<string, number> = {};
+      for (const c of AI_ADVOCACY_CRITERIA) criteria[c.id] = Number(side.criteria[c.id]);
+      const feedback = leitura ? `${side.feedback.trim()}\n\nLeitura do veredito do júri (não entra na nota): ${leitura}` : side.feedback.trim();
+      return { score, criteria, feedback };
+    };
+    const prosecution = build(raw.prosecution);
+    const defense = build(raw.defense);
 
     // Persistir
-    const upserts = [
+    const rows = [
       {
         session_id,
         case_id: caseRow.id,
         group_id: prosecutionAssign.group_id,
         evaluated_role: "prosecution",
         evaluator_type: "ai_jury",
-        score: evaluation.prosecution.score,
+        score: prosecution.score,
         max_score: 10,
-        criteria_json: evaluation.prosecution.criteria,
-        feedback: evaluation.prosecution.feedback,
+        criteria_json: prosecution.criteria,
+        feedback: prosecution.feedback,
         ai_generated: true,
+        edited_by_teacher: false,
       },
       {
         session_id,
@@ -229,22 +251,19 @@ Retorne via tool call sua avaliação estruturada.`;
         group_id: defenseAssign.group_id,
         evaluated_role: "defense",
         evaluator_type: "ai_jury",
-        score: evaluation.defense.score,
+        score: defense.score,
         max_score: 10,
-        criteria_json: evaluation.defense.criteria,
-        feedback: evaluation.defense.feedback,
+        criteria_json: defense.criteria,
+        feedback: defense.feedback,
         ai_generated: true,
+        edited_by_teacher: false,
       },
     ];
 
-    const { error: upErr } = await sb
-      .from("mock_trial_evaluations")
-      .upsert(upserts, { onConflict: "case_id,group_id,evaluator_type" });
-
-    if (upErr) throw upErr;
+    await saveAiEvaluations(sb, rows, { provider, model });
 
     return new Response(
-      JSON.stringify({ ok: true, evaluation }),
+      JSON.stringify({ ok: true, evaluation: { prosecution, defense }, provider, model }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (e) {

@@ -19,6 +19,7 @@ import { ArrowLeft, Plus, Trash2, Users, FileText, Sparkles, Copy, Shuffle, Gave
 import { Progress } from "@/components/ui/progress";
 import FormBuilder from "@/components/forms/FormBuilder";
 import type { FormField } from "@/components/forms/types";
+import { JURY_RESPONSE_TEMPLATE } from "@/lib/mock-trial-evaluation-templates";
 import { generateDistribution } from "@/lib/mock-trial-distribution";
 import ModuleHelpGuide from "@/components/ModuleHelpGuide";
 import { MockTrialEvaluationForm } from "@/components/mock-trial/MockTrialEvaluationForm";
@@ -728,6 +729,8 @@ export default function MockTrialEditor() {
       mock_trial_id: id,
       target_role: targetRole,
       title: `Formulário - ${roleLabels[targetRole] || targetRole}`,
+      // O formulário do júri já nasce com as perguntas que a avaliação precisa (perguntas, fatos decisivos, veredito e justificativa).
+      ...(targetRole === "jury" ? { fields_json: JURY_RESPONSE_TEMPLATE.fields as any } : {}),
     });
     if (error) toast.error("Erro ao criar formulário");
     else refetchForms();
@@ -1459,6 +1462,14 @@ export default function MockTrialEditor() {
                 </div>
               </CardHeader>
               <CardContent>
+                {form.target_role === "jury" && ((formDrafts[form.id] ?? form.fields_json ?? []) as FormField[]).length === 0 && (
+                  <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-dashed p-3 text-sm">
+                    <span className="text-muted-foreground">Este formulário do júri está vazio. A avaliação do júri depende do que ele registra.</span>
+                    <Button size="sm" onClick={() => saveFormFields(form.id, JURY_RESPONSE_TEMPLATE.fields)}>
+                      Aplicar formulário padrão
+                    </Button>
+                  </div>
+                )}
                 <FormBuilder
                   fields={(formDrafts[form.id] ?? form.fields_json ?? []) as FormField[]}
                   onChange={(fields) => saveFormFields(form.id, fields)}

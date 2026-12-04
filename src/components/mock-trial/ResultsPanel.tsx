@@ -8,6 +8,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { MockTrialEvaluationForm } from "@/components/mock-trial/MockTrialEvaluationForm";
 import { consolidateScores } from "@/lib/mock-trial-evaluations";
+import { RubricsPanel } from "@/components/mock-trial/RubricsPanel";
+import { JURY_TEACHER_EVALUATION_TEMPLATE } from "@/lib/mock-trial-evaluation-templates";
+import { AI_ADVOCACY_CRITERIA, AI_JURY_CRITERIA, MT_EVALUATOR_LABELS, MT_EVALUATOR_WEIGHTS } from "@/lib/mock-trial-rubrics";
 import { formatGroupLabel } from "@/lib/mock-trial-utils";
 
 interface Props {
@@ -57,7 +60,9 @@ export function ResultsPanel(props: Props) {
   const caseEvaluations = evaluations.filter(e => e.case_id === selectedCase.id);
   const teacherForm = evaluationForms.find(f => f.evaluator_type === "teacher");
 
-  const consolidated = consolidateScores(caseEvaluations, caseAssigns);
+  const consolidatedAll = consolidateScores(caseEvaluations, caseAssigns);
+  const consolidated = consolidatedAll.filter(c => c.role !== "jury");
+  const juryScore = consolidatedAll.find(c => c.role === "jury");
 
   const runAi = async () => {
     if (!session?.id) {
@@ -181,6 +186,7 @@ export function ResultsPanel(props: Props) {
           <TabsTriggerLine value="ai">Avaliação dos Jurados (IA)</TabsTriggerLine>
           <TabsTriggerLine value="jury-panel">Avaliar Júri Técnico</TabsTriggerLine>
           <TabsTriggerLine value="teacher">Avaliação do Professor</TabsTriggerLine>
+          <TabsTriggerLine value="rubrics">Rubricas</TabsTriggerLine>
         </TabsListLine>
 
 
@@ -221,13 +227,18 @@ export function ResultsPanel(props: Props) {
                       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-sm">
                         <ScoreBox icon={<Gavel className="h-4 w-4" />} label="Juiz" value={c.judge} />
                         <ScoreBox icon={<GraduationCap className="h-4 w-4" />} label="Professor" value={c.teacher} />
-                        <ScoreBox icon={<Sparkles className="h-4 w-4" />} label="IA (jurados)" value={c.ai} hint="Coerência com evidências" />
+                        <ScoreBox icon={<Sparkles className="h-4 w-4" />} label="IA" value={c.ai} hint="Lê processo e envios" />
                         <div className="rounded-lg border-2 border-primary p-3 bg-primary/5">
                           <div className="text-xs text-muted-foreground">Nota Final do Grupo</div>
                           <div className="text-3xl font-bold text-primary">
                             {c.finalGroup != null ? c.finalGroup.toFixed(1) : "—"}
                           </div>
-                          <div className="text-[10px] text-muted-foreground">(Juiz + Professor + IA) / 3</div>
+                          <div className="text-[10px] text-muted-foreground">
+                            Juiz {MT_EVALUATOR_WEIGHTS.advocacy.judge}% · Professor {MT_EVALUATOR_WEIGHTS.advocacy.teacher}% · IA {MT_EVALUATOR_WEIGHTS.advocacy.ai}%
+                          </div>
+                          <div className={`text-[10px] mt-0.5 ${c.used < c.total ? "text-destructive font-medium" : "text-muted-foreground"}`}>
+                            {c.used} de {c.total} avaliações{c.missing.length ? ` (falta: ${c.missing.map(m => MT_EVALUATOR_LABELS[m]).join(", ")})` : ""}
+                          </div>
                         </div>
                       </div>
                     </CardContent>
@@ -260,14 +271,19 @@ export function ResultsPanel(props: Props) {
                   </CardHeader>
                   <CardContent>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
-                      <ScoreBox icon={<Sparkles className="h-4 w-4" />} label="Interrogação" value={juryEval?.criteria_json?.capacidade_interrogacao} hint="Esclarecer pontos" />
-                      <ScoreBox icon={<Scale className="h-4 w-4" />} label="Julgamento justo" value={juryEval?.criteria_json?.julgamento_justo} hint="Provas + contra-argumentos" />
+                      <ScoreBox icon={<GraduationCap className="h-4 w-4" />} label="Professor" value={juryScore?.teacher} />
+                      <ScoreBox icon={<Sparkles className="h-4 w-4" />} label="IA" value={juryScore?.ai} hint="Lê processo e envios" />
                       <div className="rounded-lg border-2 border-warning p-3 bg-warning/5">
                         <div className="text-xs text-muted-foreground">Nota Final do Júri Técnico</div>
                         <div className="text-3xl font-bold text-warning-ink">
-                          {juryEval ? Number(juryEval.score).toFixed(1) : "—"}
+                          {juryScore?.finalGroup != null ? juryScore.finalGroup.toFixed(1) : "—"}
                         </div>
-                        <div className="text-[10px] text-muted-foreground">Avaliação IA</div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Professor {MT_EVALUATOR_WEIGHTS.jury.teacher}% · IA {MT_EVALUATOR_WEIGHTS.jury.ai}%
+                        </div>
+                        <div className={`text-[10px] mt-0.5 ${juryScore && juryScore.used < juryScore.total ? "text-destructive font-medium" : "text-muted-foreground"}`}>
+                          {juryScore?.used ?? 0} de {juryScore?.total ?? 2} avaliações{juryScore?.missing.length ? ` (falta: ${juryScore.missing.map(m => MT_EVALUATOR_LABELS[m]).join(", ")})` : ""}
+                        </div>
                       </div>
                     </div>
                   </CardContent>
@@ -379,7 +395,7 @@ export function ResultsPanel(props: Props) {
                     Avaliação dos Jurados pela IA
                   </CardTitle>
                   <p className="text-xs text-muted-foreground mt-1">
-                    A IA compara as respostas dos jurados com a argumentação dos grupos e as evidências do processo.
+                    A IA lê o processo inteiro, o gabarito do professor, as anotações do juiz e os envios dos grupos, e dá nota por critério (veja a aba "Rubricas").
                   </p>
                 </div>
                 <Button onClick={runAi} disabled={aiRunning} size="sm">
@@ -412,6 +428,7 @@ export function ResultsPanel(props: Props) {
                           <Badge className="text-base px-3 py-1">{Number(e.score).toFixed(1)}/10</Badge>
                         </div>
                       </div>
+                      <AiCriteriaBreakdown evaluation={e} />
                       <EditableAiEvaluation
                         evaluationId={e.id}
                         currentScore={Number(e.score)}
@@ -437,7 +454,7 @@ export function ResultsPanel(props: Props) {
                     Avaliação do Júri Técnico pela IA
                   </CardTitle>
                   <p className="text-xs text-muted-foreground mt-1">
-                    A IA compara o que a <strong>Acusação</strong> e a <strong>Defesa</strong> enviaram e avalia o júri técnico em dois critérios: <strong>capacidade de interrogação</strong> (esclarecer pontos importantes) e <strong>capacidade de julgamento justo</strong> (ponderar provas, argumentos e contra-argumentos).
+                    A IA lê o processo inteiro, o gabarito, as anotações do juiz e os envios, e avalia o júri técnico em três critérios: <strong>qualidade das perguntas</strong>, <strong>ponderação equilibrada</strong> de provas e argumentos e <strong>fundamentação do veredito</strong>. A nota final do júri combina esta com a do professor (aba "Avaliação do Professor"). Detalhes na aba "Rubricas".
                   </p>
                 </div>
                 <Button onClick={runJuryAi} disabled={juryAiRunning || !juryAssign} size="sm">
@@ -475,8 +492,9 @@ export function ResultsPanel(props: Props) {
                     </div>
                   )}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
-                    <ScoreBox icon={<Sparkles className="h-4 w-4" />} label="Capacidade de interrogação" value={juryEval.criteria_json?.capacidade_interrogacao} hint="Esclareceu pontos importantes" />
-                    <ScoreBox icon={<Scale className="h-4 w-4" />} label="Julgamento justo" value={juryEval.criteria_json?.julgamento_justo} hint="Provas + contra-argumentos" />
+                    {AI_JURY_CRITERIA.map(c => (
+                      <ScoreBox key={c.id} icon={<Scale className="h-4 w-4" />} label={c.label} value={juryEval.criteria_json?.[c.id]} hint={`peso ${c.weight}%`} />
+                    ))}
                   </div>
                   {juryEval.feedback && (
                     <div className="rounded-md border bg-muted/30 p-3">
@@ -500,7 +518,7 @@ export function ResultsPanel(props: Props) {
             <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">Carregando formulário...</CardContent></Card>
           ) : (
             caseAssigns
-              .filter(a => a.role === "prosecution" || a.role === "defense")
+              .filter(a => a.role === "prosecution" || a.role === "defense" || a.role === "jury")
               .map(a => {
                 const group = groups.find(g => g.id === a.group_id);
                 if (!group) return null;
@@ -516,13 +534,17 @@ export function ResultsPanel(props: Props) {
                     groupLabel={formatGroupLabel(group)}
                     evaluatedRole={a.role}
                     evaluatorType="teacher"
-                    fields={teacherForm.fields_json}
+                    fields={a.role === "jury" ? JURY_TEACHER_EVALUATION_TEMPLATE.fields : teacherForm.fields_json}
                     existing={existing}
                     onSaved={onRefresh}
                   />
                 );
               })
           )}
+        </TabsContent>
+
+        <TabsContent value="rubrics" className="space-y-3">
+          <RubricsPanel />
         </TabsContent>
       </Tabs>
     </div>
@@ -535,6 +557,32 @@ function ScoreBox({ icon, label, value, hint }: { icon: React.ReactNode; label: 
       <div className="text-xs text-muted-foreground flex items-center gap-1">{icon}{label}</div>
       <div className="text-2xl font-bold">{value != null ? value.toFixed(1) : "—"}</div>
       {hint && <div className="text-[10px] text-muted-foreground">{hint}</div>}
+    </div>
+  );
+}
+
+/** Notas por critério da IA (Acusação/Defesa), com o provedor e o modelo que responderam. */
+function AiCriteriaBreakdown({ evaluation }: { evaluation: any }) {
+  const crit = evaluation.criteria_json || {};
+  const known = AI_ADVOCACY_CRITERIA.filter(c => crit[c.id] != null);
+  const prev = evaluation.previous_json;
+  return (
+    <div className="space-y-2">
+      {known.length > 0 ? (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          {known.map(c => (
+            <ScoreBox key={c.id} icon={<Sparkles className="h-3 w-3" />} label={c.label} value={Number(crit[c.id])} hint={`peso ${c.weight}%`} />
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted-foreground italic">Avaliação feita com a rubrica antiga (versão 1). Recalcule para ver os critérios novos.</p>
+      )}
+      <div className="text-[10px] text-muted-foreground">
+        {evaluation.ai_provider
+          ? `Respondeu: ${evaluation.ai_provider === "anthropic" ? "Claude" : "Gemini"}${evaluation.ai_model ? ` (${evaluation.ai_model})` : ""}`
+          : "Provedor não registrado"}
+        {prev?.score != null && ` · avaliação anterior: ${Number(prev.score).toFixed(1)}`}
+      </div>
     </div>
   );
 }

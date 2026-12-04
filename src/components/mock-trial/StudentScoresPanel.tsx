@@ -14,7 +14,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip as UiTooltip, TooltipContent as UiTooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { consolidateScores } from "@/lib/mock-trial-evaluations";
-import { computeMtPeerBonus, MT_PEER_EVAL_MAX_ADJUST, MtPeerEvaluationScores } from "@/lib/mt-peer-eval";
+import { computeMtPeerBonus, computeMtPeerCenter, MT_PEER_EVAL_MAX_ADJUST, MtPeerEvaluationScores } from "@/lib/mt-peer-eval";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Users, AlertTriangle, Info } from "lucide-react";
@@ -150,17 +150,6 @@ export function StudentScoresPanel({
       for (const cs of consolidated) {
         m.set(`${c.id}:${cs.groupId}`, cs.finalGroup);
       }
-      const juryAssign = caseAssigns.find((a: any) => a.role === "jury");
-      if (juryAssign) {
-        const juryEval = caseEvals.find(
-          (e: any) =>
-            e.evaluator_type === "ai_jury_panel" && e.evaluated_role === "jury"
-        );
-        m.set(
-          `${c.id}:${juryAssign.group_id}`,
-          juryEval ? Number(juryEval.score) : null
-        );
-      }
     }
     return m;
   }, [cases, assignments, evaluations]);
@@ -175,6 +164,15 @@ export function StudentScoresPanel({
     }
     return m;
   }, [peerEvals]);
+
+  // Média da turma em cada processo: o bônus dos colegas é medido a partir dela (quando há avaliações suficientes).
+  const peerCenterByCase = useMemo(() => {
+    const m = new Map<string, number | null>();
+    for (const c of cases) {
+      m.set(c.id, computeMtPeerCenter(peerEvals.filter((p) => p.case_id === c.id)));
+    }
+    return m;
+  }, [cases, peerEvals]);
 
   const rows = useMemo<StudentRow[]>(() => {
     const sorted = [...students].sort((a, b) =>
@@ -199,7 +197,7 @@ export function StudentScoresPanel({
         const evalsForStudent = studentEmail
           ? peerEvalMap.get(`${c.id}:${s.group_id}:${studentEmail}`) || []
           : [];
-        const peerBonus = evalsForStudent.length ? computeMtPeerBonus(evalsForStudent) : 0;
+        const peerBonus = evalsForStudent.length ? computeMtPeerBonus(evalsForStudent, peerCenterByCase.get(c.id) ?? null) : 0;
 
         let effectiveScore: number | null = null;
         let countsInAverage = true;
@@ -247,7 +245,7 @@ export function StudentScoresPanel({
         average,
       };
     });
-  }, [cases, groups, students, assignments, scoreMap, attendanceMap, peerEvalMap]);
+  }, [cases, groups, students, assignments, scoreMap, attendanceMap, peerEvalMap, peerCenterByCase]);
 
   const upsertAttendance = async (
     studentId: string,
@@ -498,14 +496,15 @@ export function StudentScoresPanel({
                                             </ul>
                                             <p>
                                               <strong>Como vira bônus/penalidade:</strong> média das 3 notas de cada
-                                              avaliador, depois média entre avaliadores (0–5). Ponto neutro:{" "}
-                                              <strong>2.5</strong>.
+                                              avaliador, depois média entre avaliadores (0–5). Ponto neutro: a{" "}
+                                              <strong>média da turma</strong> neste processo (com 6 avaliações ou mais) ou{" "}
+                                              <strong>2.5</strong> (com menos).
                                             </p>
                                             <p className="font-mono text-[11px] bg-muted/50 rounded px-2 py-1">
-                                              bônus = ((média − 2.5) / 2.5) × 1.0, limitado a ±1.0
+                                              com média da turma: bônus = ((média − média da turma) / 1.5) × 1.0, limitado a ±1.0. Sem ela: ((média − 2.5) / 2.5) × 1.0
                                             </p>
                                             <p>
-                                              Se ninguém responder, o bônus fica em <strong>0</strong> (nem soma, nem
+                                              Com menos de <strong>2 avaliadores</strong>, o bônus fica em <strong>0</strong> (nem soma, nem
                                               subtrai) — não é penalidade por falta de resposta. Se o professor já
                                               definiu uma nota individual manual (override), o bônus{" "}
                                               <strong>não</strong> é aplicado por cima dela.

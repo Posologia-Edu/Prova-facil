@@ -518,8 +518,9 @@ async function callGemini(
 export async function callAiWithFallback(
   options: AiCallOptions,
   usageContext?: AiUsageContext,
-): Promise<{ response: Response; provider: Provider; fallbackReason?: string }> {
+): Promise<{ response: Response; provider: Provider; fallbackReason?: string; model?: string }> {
   const cfg = await loadConfig();
+  const claudeModel = CLAUDE_MODELS[modelRole(options.model) === "pro" ? "pro" : "flash"];
   const wantsClaude = options.route === "anthropic" || (options.route !== "google" && cfg.primary === "anthropic");
   const needsGemini = modelRole(options.model) === "image" || !!options.modalities?.includes("image");
 
@@ -530,11 +531,11 @@ export async function callAiWithFallback(
     else if (!forced && cfg.claudeCooldownUntil > Date.now()) fallbackReason = "claude_em_pausa";
     else {
       const r = await tryClaude(options, cfg.anthropicKey || "", usageContext, null);
-      if (r.ok) return { response: r.response, provider: "anthropic" };
+      if (r.ok) return { response: r.response, provider: "anthropic", model: claudeModel };
       console.warn(`Claude falhou (${r.failure.reason}, ${r.failure.status}): ${r.failure.message.slice(0, 300)}`);
       if (r.failure.pause && !options.route) await pauseClaude(r.failure.reason);
       if (options.noFallback || !r.failure.fallback) {
-        return { response: jsonError(r.failure.status, r.failure.message), provider: "anthropic", fallbackReason: r.failure.reason };
+        return { response: jsonError(r.failure.status, r.failure.message), provider: "anthropic", model: claudeModel, fallbackReason: r.failure.reason };
       }
       fallbackReason = r.failure.reason;
     }
@@ -542,7 +543,7 @@ export async function callAiWithFallback(
   }
 
   const response = await callGemini(options, cfg.googleKey, usageContext, fallbackReason);
-  return { response, provider: "google", ...(fallbackReason ? { fallbackReason } : {}) };
+  return { response, provider: "google", model: resolveGeminiModel(options.model), ...(fallbackReason ? { fallbackReason } : {}) };
 }
 
 /**

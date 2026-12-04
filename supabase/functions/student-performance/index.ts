@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "https://esm.sh/resend@4.0.0";
+import { combineEvaluatorScores, MT_PEER_MIN_RATERS, MT_PEER_MIN_COHORT, MT_PEER_SPREAD } from "../_shared/mock-trial-rubrics.ts";
 
 // Called by an external system (a WhatsApp AI-agent platform, wp.agents) to
 // let a "performance consultant" agent look up a student's own results by
@@ -646,21 +647,22 @@ const MT_ROLE_LABELS: Record<string, string> = {
   jury: "Júri Técnico",
 };
 
-// Verbatim port of src/lib/mock-trial-evaluations.ts's consolidateScores,
-// specialized to a single (group, case) pair instead of a whole case's
-// assignment list.
-function consolidateMockTrialScore(evals: any[]) {
-  const parts: number[] = [];
+// Mesma conta de src/lib/mock-trial-evaluations.ts (consolidateGroupScore), agora pelos pesos de
+// _shared/mock-trial-rubrics.ts: Acusação/Defesa = juiz 25, professor 45, IA 30; Júri Técnico = professor 50, IA 50.
+function consolidateMockTrialScore(evals: any[], role: "prosecution" | "defense" | "jury") {
+  const num = (e: any) => (e?.score != null && !Number.isNaN(Number(e.score)) ? Number(e.score) : undefined);
+  const judge = num(evals.find((e: any) => e.evaluator_type === "judge"));
+  const teacher = num(evals.find((e: any) => e.evaluator_type === "teacher"));
+  const aiType = role === "jury" ? "ai_jury_panel" : "ai_jury";
+  const ai = num(evals.find((e: any) => e.evaluator_type === aiType));
+  const types = role === "jury" ? ["teacher", aiType] : ["judge", "teacher", aiType];
   const feedbacks: string[] = [];
-  for (const type of ["judge", "teacher", "ai_jury"]) {
+  for (const type of types) {
     const ev = evals.find((e: any) => e.evaluator_type === type);
-    if (ev?.score != null && !Number.isNaN(Number(ev.score))) parts.push(Number(ev.score));
     if (ev?.feedback) feedbacks.push(ev.feedback);
   }
-  return {
-    score: parts.length ? Math.round((parts.reduce((a, b) => a + b, 0) / parts.length) * 100) / 100 : null,
-    feedbacks,
-  };
+  const c = combineEvaluatorScores(role, role === "jury" ? { teacher, ai } : { judge, teacher, ai });
+  return { score: c.score, feedbacks, avaliacoes_usadas: c.used, avaliacoes_previstas: c.total };
 }
 
 async function findJuriSimuladoResults(supabase: any, email: string) {
@@ -746,11 +748,22 @@ async function findJuriSimuladoResults(supabase: any, email: string) {
     arr.push(p);
     peerEvalsByCase.set(p.case_id, arr);
   });
-  const computeMtPeerBonus = (evals: any[]): number => {
-    if (!evals.length) return 0;
-    const perEvaluatorMean = evals.map((e) => (Number(e.preparacao_score) + Number(e.atuacao_score) + Number(e.colaboracao_score)) / 3);
-    const mean = perEvaluatorMean.reduce((a: number, b: number) => a + b, 0) / perEvaluatorMean.length;
-    return Math.max(-1, Math.min(1, ((mean - 2.5) / 2.5) * 1.0));
+  // Média da turma por processo (todas as avaliações entre colegas do processo): ponto neutro do bônus quando há avaliações suficientes.
+  const { data: allPeerEvals } = await supabase
+    .from("mock_trial_peer_evaluations")
+    .select("case_id, preparacao_score, atuacao_score, colaboracao_score")
+    .in("case_id", caseIds);
+  const evalMean = (e: any) => (Number(e.preparacao_score) + Number(e.atuacao_score) + Number(e.colaboracao_score)) / 3;
+  const peerCenterByCase = new Map<string, number | null>();
+  for (const cid of caseIds) {
+    const rows = (allPeerEvals || []).filter((p: any) => p.case_id === cid);
+    peerCenterByCase.set(cid, rows.length >= MT_PEER_MIN_COHORT ? rows.map(evalMean).reduce((a: number, b: number) => a + b, 0) / rows.length : null);
+  }
+  const computeMtPeerBonus = (evals: any[], center: number | null): number => {
+    if (evals.length < MT_PEER_MIN_RATERS) return 0;
+    const mean = evals.map(evalMean).reduce((a: number, b: number) => a + b, 0) / evals.length;
+    const raw = center != null ? ((mean - center) / MT_PEER_SPREAD) * 1.0 : ((mean - 2.5) / 2.5) * 1.0;
+    return Math.max(-1, Math.min(1, raw));
   };
 
   const processos = assignments.map((assign: any) => {
@@ -759,14 +772,10 @@ async function findJuriSimuladoResults(supabase: any, email: string) {
 
     let rawScore: number | null = null;
     let feedbacks: string[] = [];
-    if (assign.role === "prosecution" || assign.role === "defense") {
-      const consolidated = consolidateMockTrialScore(caseEvals);
+    if (assign.role === "prosecution" || assign.role === "defense" || assign.role === "jury") {
+      const consolidated = consolidateMockTrialScore(caseEvals, assign.role);
       rawScore = consolidated.score;
       feedbacks = consolidated.feedbacks;
-    } else if (assign.role === "jury") {
-      const ev = caseEvals.find((e: any) => e.evaluator_type === "ai_jury_panel" && e.evaluated_role === "jury");
-      rawScore = ev?.score != null ? Number(ev.score) : null;
-      if (ev?.feedback) feedbacks.push(ev.feedback);
     }
 
     const att = attendanceByCase.get(assign.case_id);
@@ -783,7 +792,7 @@ async function findJuriSimuladoResults(supabase: any, email: string) {
       // A manual override is the teacher's own final word — don't perturb it with the peer bonus.
       notaFinal = Number(att.score_override);
     } else {
-      peerBonus = computeMtPeerBonus(peerEvalsByCase.get(assign.case_id) || []);
+      peerBonus = computeMtPeerBonus(peerEvalsByCase.get(assign.case_id) || [], peerCenterByCase.get(assign.case_id) ?? null);
       notaFinal = rawScore != null && peerBonus !== 0
         ? Math.max(0, Math.min(10, rawScore + peerBonus))
         : rawScore;
