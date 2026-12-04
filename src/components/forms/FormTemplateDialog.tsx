@@ -149,6 +149,9 @@ export default function FormTemplateDialog({ open, onOpenChange, area, moduleTyp
     toast({ title: "Template excluído" });
   };
 
+  /** Espelhos por caso não têm lista de campos: mostra quantos casos eles cobrem. */
+  const countCasos = (content: any) => (content && typeof content === "object" && !Array.isArray(content) && content.case_answers ? Object.keys(content.case_answers).length : 0);
+
   const countFields = (content: any) => {
     const fields = Array.isArray(content) ? content : [];
     return fields.filter((f: FormField) => f.type !== "section_header").length;
@@ -256,7 +259,7 @@ export default function FormTemplateDialog({ open, onOpenChange, area, moduleTyp
                     <CardContent className="pt-0">
                       <div className="flex gap-2">
                         <Badge variant="outline" className="text-xs">{formTypeLabel[t.form_type] || t.form_type}</Badge>
-                        <Badge variant="secondary" className="text-xs">{countFields(t.content_json)} campos</Badge>
+                        <Badge variant="secondary" className="text-xs">{countCasos(t.content_json) ? countCasos(t.content_json) + " casos" : countFields(t.content_json) + " campos"}</Badge>
                         {totalScore(t.content_json) > 0 && (
                           <Badge variant="secondary" className="text-xs">{totalScore(t.content_json)} pts</Badge>
                         )}

@@ -226,7 +226,25 @@ export default function DocumentationEditor() {
   });
 
   // Import students from reconciliation room (unpaired, admin forms pairs manually)
+  // Casos da Reconciliação: entram os que ainda não estão na sala (não duplica ao importar de novo).
+  const importarCasosDaReconciliacao = async (reconRoomId: string): Promise<number> => {
+    const { data: reconCases } = await supabase.from("reconciliation_clinical_cases").select("*").eq("room_id", reconRoomId).order("position", { ascending: true });
+    const jaTem = new Set(clinicalCases.map((c: any) => c.reconciliation_case_id).filter(Boolean));
+    const novos = (reconCases || []).filter((rc: any) => !jaTem.has(rc.id));
+    if (!novos.length) return 0;
+    const { error } = await supabase.from("documentation_clinical_cases").insert(novos.map((rc: any, i: number) => ({
+      room_id: roomId!, reconciliation_case_id: rc.id, title: rc.title,
+      // Caso da Reconciliação v2 não tem texto livre: usa o resumo do dossiê.
+      content: rc.content || rc.caso_json?.resumo || "",
+      position: clinicalCases.length + i,
+    })) as any);
+    if (error) { toast({ title: "Erro", description: "Erro ao importar os casos clínicos.", variant: "destructive" }); return 0; }
+    queryClient.invalidateQueries({ queryKey: ["documentation-clinical-cases", roomId] });
+    return novos.length;
+  };
+
   const importFromReconciliation = async (reconRoomId: string) => {
+    const nCasos = await importarCasosDaReconciliacao(reconRoomId);
     const { data: reconParticipants } = await supabase
       .from("reconciliation_participants")
       .select("*")
@@ -234,7 +252,8 @@ export default function DocumentationEditor() {
       .eq("participant_role", "student");
 
     if (!reconParticipants?.length) {
-      toast({ title: "Sem alunos", description: "Nenhum aluno encontrado nesta sala.", variant: "destructive" });
+      if (nCasos > 0) toast({ title: "Casos importados", description: `${nCasos} caso(s) clínico(s). A sala de Reconciliação não tem alunos.` });
+      else toast({ title: "Nada para importar", description: "A sala não tem alunos nem casos novos.", variant: "destructive" });
       return;
     }
 
@@ -254,7 +273,7 @@ export default function DocumentationEditor() {
       return;
     }
 
-    toast({ title: "Importado", description: `${inserts.length} alunos importados. Forme as duplas manualmente.` });
+    toast({ title: "Importado", description: `${inserts.length} alunos${nCasos ? " e " + nCasos + " caso(s) clínico(s)" : ""} importados. Forme as duplas manualmente.` });
     refetchParticipants();
   };
 
@@ -593,7 +612,7 @@ export default function DocumentationEditor() {
               <Button variant="outline"><Download className="h-4 w-4 mr-2" />Importar da Reconciliação</Button>
             </DialogTrigger>
             <DialogContent>
-              <DialogHeader><DialogTitle>Importar Alunos da Reconciliação</DialogTitle></DialogHeader>
+              <DialogHeader><DialogTitle>Importar Alunos e Casos da Reconciliação</DialogTitle></DialogHeader>
               <div className="space-y-4">
                 <Select value={selectedImportRoom} onValueChange={setSelectedImportRoom}>
                   <SelectTrigger><SelectValue placeholder="Selecione a sala de reconciliação" /></SelectTrigger>
@@ -1161,14 +1180,15 @@ export default function DocumentationEditor() {
               : [])
       } />}
       <MedTemplateDialog open={medTemplateDialogOpen} onOpenChange={setMedTemplateDialogOpen} onApply={(title, ft, content: any) => {
-        setEditingMedFormId(null); setMedTitle(title); setMedType(ft);
         if (ft === "medication_answer_key" && content?.case_answers) {
           const porCaso = remapearPorPosicao<MedCaseContent>(content.case_answers);
-          if (!porCaso) { toast({ title: "Cadastre os casos clínicos primeiro", description: "O espelho entra nos casos da sala, pela ordem.", variant: "destructive" }); return; }
+          if (!porCaso) { toast({ title: "Cadastre os casos clínicos primeiro", description: "O espelho entra nos casos da sala, pela ordem. Nada foi carregado.", variant: "destructive" }); return; }
+          setEditingMedFormId(null); setMedTitle(title); setMedType(ft);
           setMedAnswerKeyByCaseId(porCaso); setActiveMedAnswerKeyCaseId(clinicalCases[0].id);
           setMedColumns([]); setMedRowsScore(1); setMedAnswerRows([]);
           return;
         }
+        setEditingMedFormId(null); setMedTitle(title); setMedType(ft);
         setMedAnswerKeyByCaseId({});
         setMedColumns(content.columns || []); setMedRowsScore(content.rows_score || 1); setMedAnswerRows(content.answer_rows || []);
       }} />
