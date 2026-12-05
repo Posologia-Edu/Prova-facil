@@ -42,3 +42,35 @@ export function missingRequiredFields(
   }
   return out;
 }
+
+export interface ParsedStudent { name: string; email: string | null }
+
+/**
+ * Lê a lista colada de alunos: "nome;email", "nome<tab>email" ou "nome, email" (vírgula só vale quando o último pedaço é um e-mail).
+ * Ignora linhas vazias, e-mails repetidos na lista e e-mails que já existem (existingEmails, em minúsculas).
+ */
+export function parseBatchStudents(text: string, existingEmails: Set<string>): { students: ParsedStudent[]; duplicates: string[]; invalid: string[] } {
+  const students: ParsedStudent[] = [];
+  const duplicates: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set(existingEmails);
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    let parts: string[];
+    if (line.includes(";")) parts = line.split(";");
+    else if (line.includes("\t")) parts = line.split("\t");
+    else if (line.includes(",") && /@/.test(line.slice(line.lastIndexOf(",") + 1))) {
+      const k = line.lastIndexOf(",");
+      parts = [line.slice(0, k), line.slice(k + 1)];
+    } else parts = [line];
+    const name = (parts[0] || "").trim();
+    const email = (parts[1] || "").trim().toLowerCase() || null;
+    if (!name) { invalid.push(line); continue; }
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { invalid.push(line); continue; }
+    if (email && seen.has(email)) { duplicates.push(email); continue; }
+    if (email) seen.add(email);
+    students.push({ name, email });
+  }
+  return { students, duplicates, invalid };
+}

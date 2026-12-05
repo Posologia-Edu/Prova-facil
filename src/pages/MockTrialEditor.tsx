@@ -20,7 +20,8 @@ import { Progress } from "@/components/ui/progress";
 import FormBuilder from "@/components/forms/FormBuilder";
 import type { FormField } from "@/components/forms/types";
 import { JURY_RESPONSE_TEMPLATE } from "@/lib/mock-trial-evaluation-templates";
-import { generateDistribution } from "@/lib/mock-trial-distribution";
+import { generateDistribution, balanceStudents } from "@/lib/mock-trial-distribution";
+import { parseBatchStudents } from "@/lib/mock-trial-utils";
 import ModuleHelpGuide from "@/components/ModuleHelpGuide";
 import { MockTrialEvaluationForm } from "@/components/mock-trial/MockTrialEvaluationForm";
 import { ensureEvaluationForms, consolidateScores } from "@/lib/mock-trial-evaluations";
@@ -188,6 +189,8 @@ export default function MockTrialEditor() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [judgeName, setJudgeName] = useState("");
+  // Código próprio do juiz (tabela privada: o aluno não consegue ler)
+  const [judgeCode, setJudgeCode] = useState("");
   const [newStudentName, setNewStudentName] = useState("");
   const [newStudentEmail, setNewStudentEmail] = useState("");
   const [selectedGroupForAdd, setSelectedGroupForAdd] = useState<string>("");
@@ -263,6 +266,24 @@ export default function MockTrialEditor() {
       setJudgeName(trial.judge_name || "");
     }
   }, [trial]);
+
+  useEffect(() => {
+    if (!id) return;
+    (supabase as any).from("mock_trial_judge_codes").select("code").eq("mock_trial_id", id).maybeSingle()
+      .then(({ data }: any) => setJudgeCode(data?.code || ""));
+  }, [id]);
+
+  const generateJudgeCode = async () => {
+    if (!id) return;
+    if (judgeCode && !window.confirm("Gerar um novo código invalida o anterior: o juiz precisará do novo para entrar. Continuar?")) return;
+    const alfabeto = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = crypto.getRandomValues(new Uint8Array(6));
+    const code = Array.from(bytes, (b) => alfabeto[b % alfabeto.length]).join("");
+    const { error } = await (supabase as any).from("mock_trial_judge_codes").upsert({ mock_trial_id: id, code }, { onConflict: "mock_trial_id" });
+    if (error) { toast.error("Não foi possível salvar o código (o SQL do lote 3 já foi rodado?): " + error.message); return; }
+    setJudgeCode(code);
+    toast.success("Código do juiz gerado");
+  };
 
   // Garantir templates de avaliação (juiz/professor)
   useEffect(() => {
@@ -506,6 +527,7 @@ export default function MockTrialEditor() {
     // SKELETON MODE: criar caso vazio e gerar esqueleto por partes
     if (aiMode === "skeleton") {
       setAiGenerating(true);
+      let criadoId: string | null = null;
       try {
         const caseNumber = `${String(cases.length + 1).padStart(3, "0")}/${new Date().getFullYear()}`;
         // Cria o case row primeiro
@@ -522,6 +544,7 @@ export default function MockTrialEditor() {
           .select()
           .single();
         if (insErr || !newCase) throw new Error(insErr?.message || "Erro ao criar processo");
+        criadoId = newCase.id;
 
         const { data, error } = await supabase.functions.invoke("mock-trial-skeleton", {
           body: {
@@ -539,6 +562,11 @@ export default function MockTrialEditor() {
         setSkeletonCaseId(newCase.id);
         await refetchCases();
       } catch (e: any) {
+        // Não deixa para trás um processo vazio "Gerando esqueleto…"
+        if (criadoId) {
+          await supabase.from("mock_trial_cases").delete().eq("id", criadoId);
+          refetchCases();
+        }
         toast.error(e.message || "Erro ao gerar esqueleto");
       } finally {
         setAiGenerating(false);
@@ -628,6 +656,11 @@ export default function MockTrialEditor() {
 
   const addStudent = async () => {
     if (!id || !newStudentName.trim()) return;
+    const emailNovo = newStudentEmail.trim().toLowerCase();
+    if (emailNovo && students.some((s: any) => (s.student_email || "").trim().toLowerCase() === emailNovo)) {
+      toast.error("Já existe um aluno com este e-mail neste júri.");
+      return;
+    }
     const { error } = await supabase.from("mock_trial_students").insert({
       mock_trial_id: id,
       group_id: selectedGroupForAdd || null,
@@ -646,28 +679,25 @@ export default function MockTrialEditor() {
     if (!id || !batchStudentsText.trim()) { toast.error("Cole os dados dos alunos."); return; }
     setBatchStudentsLoading(true);
 
-    const lines = batchStudentsText.trim().split("\n").filter(l => l.trim());
-    const inserts = lines.map(line => {
-      const parts = line.includes(";") ? line.split(";") : line.split("\t");
-      return {
-        mock_trial_id: id,
-        group_id: null,
-        student_name: (parts[0] || "").trim(),
-        student_email: (parts[1] || "").trim() || null,
-      };
-    }).filter(s => s.student_name);
+    const existentes = new Set(students.map((s: any) => (s.student_email || "").trim().toLowerCase()).filter(Boolean));
+    const { students: novos, duplicates, invalid } = parseBatchStudents(batchStudentsText, existentes);
+    const avisos = [
+      duplicates.length ? `${duplicates.length} e-mail(s) repetido(s) ignorado(s)` : "",
+      invalid.length ? `${invalid.length} linha(s) inválida(s) ignorada(s): ${invalid.slice(0, 2).join(" | ")}${invalid.length > 2 ? "…" : ""}` : "",
+    ].filter(Boolean).join(". ");
 
-    if (inserts.length === 0) {
-      toast.error("Nenhum aluno válido encontrado.");
+    if (novos.length === 0) {
+      toast.error(`Nenhum aluno novo para importar.${avisos ? " " + avisos : ""}`);
       setBatchStudentsLoading(false);
       return;
     }
 
+    const inserts = novos.map((st) => ({ mock_trial_id: id, group_id: null, student_name: st.name, student_email: st.email }));
     const { error } = await supabase.from("mock_trial_students").insert(inserts);
     setBatchStudentsLoading(false);
     if (error) { toast.error("Erro ao importar alunos."); return; }
     setBatchStudentsText("");
-    toast.success(`${inserts.length} aluno(s) importado(s). Distribua-os nos grupos abaixo.`);
+    toast.success(`${inserts.length} aluno(s) importado(s). Distribua-os nos grupos abaixo.${avisos ? " " + avisos : ""}`);
     refetchStudents();
   };
 
@@ -684,10 +714,13 @@ export default function MockTrialEditor() {
   const distributeUnassignedStudents = async () => {
     const unassigned = students.filter(s => !s.group_id);
     if (unassigned.length === 0 || groups.length === 0) return;
-    const shuffled = [...unassigned].sort(() => Math.random() - 0.5);
+    // Equilibra contando quem já está em cada grupo (antes começava sempre pelo primeiro grupo)
+    const contagem: Record<string, number> = {};
+    for (const st of students) if (st.group_id) contagem[st.group_id] = (contagem[st.group_id] || 0) + 1;
+    const destino = balanceStudents(unassigned.map(s => s.id), groups.map(g => ({ id: g.id, group_number: g.group_number })), contagem);
     const results = await Promise.all(
-      shuffled.map((s, i) =>
-        supabase.from("mock_trial_students").update({ group_id: groups[i % groups.length].id }).eq("id", s.id)
+      unassigned.map((s) =>
+        supabase.from("mock_trial_students").update({ group_id: destino[s.id] }).eq("id", s.id)
       )
     );
     if (results.some(r => r.error)) toast.error("Erro ao distribuir alunos");
@@ -720,9 +753,9 @@ export default function MockTrialEditor() {
       return;
     }
 
-    // Delete existing
     const caseIds = cases.map(c => c.id);
-    await supabase.from("mock_trial_assignments").delete().in("case_id", caseIds);
+    const anteriores = (assignments as any[]).filter(a => caseIds.includes(a.case_id));
+    if (anteriores.length > 0 && !window.confirm("Já existe distribuição de papéis. Gerar de novo substitui TODA a distribuição atual, inclusive os ajustes manuais. Continuar?")) return;
 
     const dist = generateDistribution(
       groups.map(g => ({ id: g.id, group_number: g.group_number })),
@@ -737,9 +770,23 @@ export default function MockTrialEditor() {
       }))
     );
 
+    // Grupo sem aluno nos papéis sorteados: avisa antes de gravar
+    const semAluno = Array.from(new Set(inserts.map(i => i.group_id)))
+      .filter(gid => !students.some((st: any) => st.group_id === gid))
+      .map(gid => groups.find(g => g.id === gid)?.name || "grupo");
+    if (semAluno.length > 0 && !window.confirm(`Estes grupos entrariam na distribuição sem nenhum aluno: ${semAluno.join(", ")}. Gerar mesmo assim?`)) return;
+
+    const { error: delErr } = await supabase.from("mock_trial_assignments").delete().in("case_id", caseIds);
+    if (delErr) { toast.error("Não foi possível limpar a distribuição anterior: " + delErr.message); return; }
     const { error } = await supabase.from("mock_trial_assignments").insert(inserts);
-    if (error) toast.error("Erro ao gerar distribuição");
-    else {
+    if (error) {
+      // devolve o que existia: a distribuição anterior não se perde por causa de uma falha
+      if (anteriores.length > 0) {
+        await supabase.from("mock_trial_assignments").insert(anteriores.map(a => ({ case_id: a.case_id, group_id: a.group_id, role: a.role })));
+        refetchAssignments();
+      }
+      toast.error("Erro ao gerar distribuição: " + error.message + (anteriores.length > 0 ? " (a distribuição anterior foi mantida)" : ""));
+    } else {
       toast.success("Distribuição gerada!");
       refetchAssignments();
     }
@@ -1568,6 +1615,19 @@ export default function MockTrialEditor() {
               <div>
                 <Label>Nome do(a) Juiz(a)</Label>
                 <Input value={judgeName} onChange={e => setJudgeName(e.target.value)} placeholder="Nome do juiz" />
+              </div>
+              <div>
+                <Label>Código do juiz</Label>
+                <div className="flex gap-2">
+                  <Input readOnly value={judgeCode} placeholder="Ainda não gerado" className="font-mono uppercase tracking-widest text-center text-lg" />
+                  <Button size="sm" variant="outline" onClick={generateJudgeCode}>{judgeCode ? "Gerar novo" : "Gerar"}</Button>
+                  <Button size="sm" variant="outline" disabled={!judgeCode} onClick={() => { navigator.clipboard.writeText(judgeCode); toast.success("Código copiado!"); }}>
+                    <Copy className="h-4 w-4" />
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">
+                  O juiz entra com o PIN do júri, o nome acima e este código. Os alunos não conhecem o código. Sem código gerado, vale só o nome (menos seguro).
+                </p>
               </div>
               <div>
                 <Label>Descrição</Label>

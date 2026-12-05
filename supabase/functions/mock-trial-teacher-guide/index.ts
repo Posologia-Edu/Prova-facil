@@ -70,7 +70,7 @@ ${caseRow.learning_objectives || "(não informados)"}
 ${reuProfissao}
 
 # PROCESSO COMPLETO (todas as peças já geradas)
-${processText.slice(0, 25000)}
+${processText.slice(0, 150000)}
 
 ---
 

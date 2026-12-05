@@ -121,6 +121,8 @@ export default function MockTrials() {
   const duplicateTrial = async (trial: MockTrial) => {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) return;
+    // Por padrão copia só a estrutura (processos, grupos vazios e formulários). Alunos e papéis só se o professor pedir.
+    const copiarAlunos = window.confirm("Copiar também os alunos e a distribuição de papéis?\n\nOK = copiar alunos e papéis (mesma turma)\nCancelar = copiar só processos, grupos e formulários (turma nova)");
     setDuplicating(trial.id);
     try {
       // 1. Create new trial
@@ -206,14 +208,44 @@ export default function MockTrials() {
         .from("mock_trial_groups")
         .select("*")
         .eq("mock_trial_id", trial.id);
+      const groupIdMap = new Map<string, string>();
       if (groups && groups.length > 0) {
-        await supabase.from("mock_trial_groups").insert(
+        const { data: newGroups, error: grpErr } = await supabase.from("mock_trial_groups").insert(
           groups.map((g: any) => ({
             mock_trial_id: newTrial.id,
             group_number: g.group_number,
             name: g.name,
           }))
-        );
+        ).select("id, group_number");
+        if (grpErr) throw grpErr;
+        for (const g of groups as any[]) {
+          const novo = (newGroups || []).find((n: any) => n.group_number === g.group_number);
+          if (novo) groupIdMap.set(g.id, novo.id);
+        }
+      }
+
+      // 3b. Alunos e papéis, só se o professor pediu
+      if (copiarAlunos && groupIdMap.size > 0) {
+        const { data: alunos } = await supabase.from("mock_trial_students").select("*").eq("mock_trial_id", trial.id);
+        if (alunos && alunos.length > 0) {
+          const { error: stErr } = await supabase.from("mock_trial_students").insert(
+            alunos.map((a: any) => ({
+              mock_trial_id: newTrial.id,
+              group_id: a.group_id ? groupIdMap.get(a.group_id) ?? null : null,
+              student_name: a.student_name,
+              student_email: a.student_email,
+            }))
+          );
+          if (stErr) throw stErr;
+        }
+        const { data: atrib } = await supabase.from("mock_trial_assignments").select("*").in("case_id", Array.from(caseIdMap.keys()));
+        const novasAtrib = (atrib || [])
+          .map((a: any) => ({ case_id: caseIdMap.get(a.case_id), group_id: groupIdMap.get(a.group_id), role: a.role }))
+          .filter((a: any) => a.case_id && a.group_id);
+        if (novasAtrib.length > 0) {
+          const { error: asErr } = await supabase.from("mock_trial_assignments").insert(novasAtrib);
+          if (asErr) throw asErr;
+        }
       }
 
       // 4. Duplicate forms
@@ -232,7 +264,7 @@ export default function MockTrials() {
         );
       }
 
-      toast.success("Júri simulado duplicado");
+      toast.success(copiarAlunos ? "Júri simulado duplicado com alunos e papéis" : "Júri simulado duplicado (sem alunos; adicione a nova turma)");
       fetchTrials();
     } catch (e: any) {
       toast.error("Erro ao duplicar: " + (e?.message || ""));

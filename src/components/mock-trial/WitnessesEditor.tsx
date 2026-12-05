@@ -51,15 +51,14 @@ export function WitnessesEditor({ caseId, characters, onChange }: Props) {
         "3. Que diretriz ou evidência da literatura você citaria como reforço?\n" +
         "4. Como você responderia se confrontado com a tese contrária?",
     };
-    const next = [...characters, newChar];
-    persist(next);
-    setEditingIdx(next.length - 1);
+    // Só entra no processo quando o professor clicar em Salvar; cancelar não deixa "Nova Testemunha" gravada
+    setEditingIdx(characters.length);
     setDraft(newChar);
   };
 
   const saveEdit = () => {
     if (editingIdx === null || !draft) return;
-    const next = characters.map((c, i) => (i === editingIdx ? draft : c));
+    const next = editingIdx >= characters.length ? [...characters, draft] : characters.map((c, i) => (i === editingIdx ? draft : c));
     persist(next);
     setEditingIdx(null);
     setDraft(null);
@@ -77,29 +76,7 @@ export function WitnessesEditor({ caseId, characters, onChange }: Props) {
     persist(next);
   };
 
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <p className="text-sm font-medium">Testemunhas técnicas</p>
-        <div className="flex gap-1">
-          <Button size="sm" variant="outline" onClick={() => startAdd("defense")}>
-            <Plus className="h-3 w-3 mr-1" /> Defesa
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => startAdd("prosecution")}>
-            <Plus className="h-3 w-3 mr-1" /> Acusação
-          </Button>
-        </div>
-      </div>
-      {!characters.some((c) => c.side === "prosecution" || c.side === "defense") && (
-        <p className="text-xs text-muted-foreground italic">Nenhuma testemunha cadastrada.</p>
-      )}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        {characters.map((char, idx) => {
-          // Cenário, réu e vítima (sem lado) ficam gravados para o roteiro, mas não são testemunhas
-          if (char.side !== "prosecution" && char.side !== "defense") return null;
-          return (
-          <Card key={idx} className="p-3 bg-muted/30">
-            {editingIdx === idx && draft ? (
+  const editForm = draft ? (
               <div className="space-y-2">
                 <div className="flex gap-1">
                   <Button
@@ -153,6 +130,32 @@ export function WitnessesEditor({ caseId, characters, onChange }: Props) {
                   </Button>
                 </div>
               </div>
+  ) : null;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-medium">Testemunhas técnicas</p>
+        <div className="flex gap-1">
+          <Button size="sm" variant="outline" onClick={() => startAdd("defense")}>
+            <Plus className="h-3 w-3 mr-1" /> Defesa
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => startAdd("prosecution")}>
+            <Plus className="h-3 w-3 mr-1" /> Acusação
+          </Button>
+        </div>
+      </div>
+      {!characters.some((c) => c.side === "prosecution" || c.side === "defense") && (
+        <p className="text-xs text-muted-foreground italic">Nenhuma testemunha cadastrada.</p>
+      )}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+        {characters.map((char, idx) => {
+          // Cenário, réu e vítima (sem lado) ficam gravados para o roteiro, mas não são testemunhas
+          if (char.side !== "prosecution" && char.side !== "defense") return null;
+          return (
+          <Card key={idx} className="p-3 bg-muted/30">
+            {editingIdx === idx && draft ? (
+              editForm
             ) : (
               <>
                 <div className="flex items-start justify-between gap-2 mb-1">
@@ -180,6 +183,9 @@ export function WitnessesEditor({ caseId, characters, onChange }: Props) {
           </Card>
           );
         })}
+        {draft && editingIdx === characters.length && (
+          <Card className="p-3 bg-muted/30">{editForm}</Card>
+        )}
       </div>
     </div>
   );

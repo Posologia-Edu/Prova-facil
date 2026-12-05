@@ -68,6 +68,8 @@ interface StudentRow {
   groupName: string;
   perCase: PerCase[];
   average: number | null;
+  /** Processos em que o aluno atuou e que ainda não têm nota (a média parcial não os conta). */
+  pending: number;
 }
 
 const ROLE_LABEL: Record<string, string> = {
@@ -243,6 +245,7 @@ export function StudentScoresPanel({
         groupName: group?.name || "—",
         perCase,
         average,
+        pending: perCase.filter((p) => p.countsInAverage && p.effectiveScore == null).length,
       };
     });
   }, [cases, groups, students, assignments, scoreMap, attendanceMap, peerEvalMap, peerCenterByCase]);
@@ -302,7 +305,7 @@ export function StudentScoresPanel({
           r.email || "",
           r.groupName,
           ...caseCols,
-          r.average != null ? r.average.toFixed(2).replace(".", ",") : "",
+          r.average != null ? r.average.toFixed(2).replace(".", ",") + (r.pending > 0 ? ` (parcial, falta ${r.pending})` : "") : "",
         ].join(";")
       );
     }
@@ -661,6 +664,11 @@ export function StudentScoresPanel({
                     >
                       {r.average != null ? r.average.toFixed(2) : "—"}
                     </span>
+                    {r.pending > 0 && (
+                      <div className="text-[10px] text-warning-ink" title="Média parcial: não conta os processos ainda sem nota">
+                        parcial · falta nota em {r.pending} processo(s)
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

@@ -38,7 +38,7 @@ serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
     const body = await req.json();
-    const { action, access_code, judge_name, case_id } = body;
+    const { action, access_code, judge_name, case_id, judge_code } = body;
     if (!["estado", "fase", "avaliar"].includes(action)) return json({ error: "Ação inválida" }, 400);
     if (typeof access_code !== "string" || access_code.trim().length < 4 || typeof judge_name !== "string" || !judge_name.trim()) return json({ error: "Dados incompletos" }, 400);
 
@@ -48,6 +48,15 @@ serve(async (req) => {
     if (!juri) return json({ ok: false, motivo: "juri" });
     if (!(juri.judge_name || "").trim()) return json({ ok: false, motivo: "sem_juiz" });
     if (normaliza(juri.judge_name) !== normaliza(judge_name)) return json({ ok: false, motivo: "nome" });
+
+    // Código próprio do juiz (tabela privada). Se o professor já gerou um, ele é obrigatório;
+    // sem código gerado (ou sem a tabela, antes do SQL do lote 3), vale só o nome, como antes.
+    const { data: codigoRow, error: codigoErr } = await db.from("mock_trial_judge_codes").select("code").eq("mock_trial_id", juri.id).maybeSingle();
+    const codigoEsperado = codigoErr ? "" : String(codigoRow?.code || "");
+    if (codigoEsperado) {
+      const dado = typeof judge_code === "string" ? judge_code.trim().toUpperCase() : "";
+      if (dado !== codigoEsperado.toUpperCase()) return json({ ok: false, motivo: "codigo" });
+    }
 
     const { data: casos } = await db.from("mock_trial_cases")
       .select("id, position, case_number, title, process_content").eq("mock_trial_id", juri.id).order("position");

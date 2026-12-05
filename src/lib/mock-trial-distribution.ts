@@ -79,13 +79,15 @@ export function generateDistribution(
         role: "jury",
       });
     } else {
-      // Generic rotation for any number of groups/cases
+      // Rodízio geral: os grupos andam de 3 em 3 a cada processo e, a cada volta completa pelos grupos,
+      // os papéis também giram. Com 3 grupos, por exemplo, quem acusa num processo defende ou julga no seguinte.
+      const volta = Math.floor((ci * 3) / numGroups);
       for (let ri = 0; ri < 3; ri++) {
         const groupIdx = (ci * 3 + ri) % numGroups;
         assignments.push({
           groupId: sortedGroups[groupIdx].id,
           groupNumber: sortedGroups[groupIdx].group_number,
-          role: roles[ri],
+          role: roles[(ri + volta) % 3],
         });
       }
     }
@@ -98,4 +100,39 @@ export function generateDistribution(
   }
 
   return result;
+}
+
+/** Embaralhamento de Fisher-Yates (o sort com Math.random é enviesado). */
+export function shuffle<T>(items: T[], rand: () => number = Math.random): T[] {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/**
+ * Distribui alunos sem grupo mantendo os grupos equilibrados: cada aluno (em ordem aleatória)
+ * vai para o grupo que tem menos alunos naquele momento, contando quem já está lá.
+ * Devolve { studentId -> groupId }.
+ */
+export function balanceStudents(
+  unassignedIds: string[],
+  groups: { id: string; group_number?: number }[],
+  currentCounts: Record<string, number>,
+  rand: () => number = Math.random,
+): Record<string, string> {
+  const counts: Record<string, number> = {};
+  for (const g of groups) counts[g.id] = currentCounts[g.id] || 0;
+  const ordered = [...groups].sort((a, b) => (a.group_number ?? 0) - (b.group_number ?? 0));
+  const out: Record<string, string> = {};
+  if (ordered.length === 0) return out;
+  for (const id of shuffle(unassignedIds, rand)) {
+    let best = ordered[0];
+    for (const g of ordered) if (counts[g.id] < counts[best.id]) best = g;
+    out[id] = best.id;
+    counts[best.id]++;
+  }
+  return out;
 }

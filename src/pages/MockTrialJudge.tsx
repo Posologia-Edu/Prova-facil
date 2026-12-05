@@ -89,6 +89,7 @@ const PHASES = [
 export default function MockTrialJudge() {
   const { accessCode } = useParams<{ accessCode: string }>();
   const [judgeName, setJudgeName] = useState("");
+  const [judgeCode, setJudgeCode] = useState("");
   const [authenticated, setAuthenticated] = useState(false);
   const [trial, setTrial] = useState<any>(null);
   const [groups, setGroups] = useState<any[]>([]);
@@ -124,7 +125,7 @@ export default function MockTrialJudge() {
   // Chamada única à função do juiz
   const chamar = async (body: Record<string, unknown>, name = judgeName) => {
     const { data, error } = await supabase.functions.invoke("juri-juiz", {
-      body: { access_code: accessCode, judge_name: name, ...body },
+      body: { access_code: accessCode, judge_name: name, judge_code: judgeCode, ...body },
     });
     if (error || data?.error) throw new Error(data?.error || error?.message || "Erro");
     return data;
@@ -156,6 +157,7 @@ export default function MockTrialJudge() {
         if (d.motivo === "juri") toast.error("Júri não encontrado");
         else if (d.motivo === "sem_juiz") toast.error("Este Júri Simulado ainda não tem um juiz cadastrado pelo professor.");
         else if (d.motivo === "nome") toast.error("Nome não corresponde ao juiz cadastrado para este júri.");
+        else if (d.motivo === "codigo") toast.error("Código do juiz incorreto ou ausente. Peça o código ao professor.");
         else toast.error("O professor precisa abrir o editor deste júri uma vez antes de o juiz entrar.");
         return;
       }
@@ -338,6 +340,11 @@ export default function MockTrialJudge() {
               <p className="text-xs text-muted-foreground mt-1">
                 O nome deve ser exatamente o mesmo cadastrado pelo professor para este Júri.
               </p>
+            </div>
+            <div>
+              <Label>Código do juiz</Label>
+              <Input value={judgeCode} onChange={e => setJudgeCode(e.target.value.toUpperCase())} placeholder="Código enviado pelo professor" className="font-mono tracking-widest" />
+              <p className="text-xs text-muted-foreground mt-1">Se o professor ainda não gerou um código para este júri, deixe em branco.</p>
             </div>
             <Button onClick={() => authenticateJudge(judgeName)} className="w-full">Entrar como Juiz</Button>
           </CardContent>

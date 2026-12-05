@@ -83,7 +83,8 @@ export function MockTrialCaseBankDialog({
 
       const images = Array.isArray(item.images_json) ? item.images_json : [];
       if (insertedCase?.id && images.length > 0) {
-        const rows = images.slice(0, 3).map((img: any) => ({
+        // todas as imagens do processo do banco: o texto tem uma âncora [[IMAGE:slug]] para cada uma
+        const rows = images.map((img: any) => ({
           case_id: insertedCase.id,
           slug: img.slug,
           anchor: img.anchor || `[[IMAGE:${img.slug}]]`,

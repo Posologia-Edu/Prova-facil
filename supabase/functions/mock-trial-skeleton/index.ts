@@ -207,7 +207,7 @@ ${STANDARD_SECTIONS.map((s, i) => `${i + 1}. key="${s.key}" — ${s.title}`).joi
     });
 
     // Save to case
-    await admin
+    const { error: saveErr } = await admin
       .from("mock_trial_cases")
       .update({
         title: parsed.title || "Processo Júri Simulado",
@@ -223,6 +223,8 @@ ${STANDARD_SECTIONS.map((s, i) => `${i + 1}. key="${s.key}" — ${s.title}`).joi
         generation_status: "skeleton_ready",
       })
       .eq("id", caseId);
+    // Antes o erro daqui era ignorado e a função respondia "ok" com o caso sem esqueleto
+    if (saveErr) throw new Error("Não foi possível salvar o esqueleto: " + saveErr.message);
 
     return new Response(
       JSON.stringify({ ok: true, sections, premise: parsed.premise, title: parsed.title }),
