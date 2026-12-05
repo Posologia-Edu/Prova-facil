@@ -46,6 +46,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import ExamSaveConfigDialog, { type ExamConfig } from "@/components/ExamSaveConfigDialog";
 import { fetchAllRows } from "@/lib/paginate";
+import ExamBlueprintCard from "@/components/ExamBlueprintCard";
 
 interface BankQuestion {
   id: string;
@@ -418,6 +419,15 @@ export default function ComposerPage() {
     0
   );
   const totalQuestions = sections.reduce((sum, s) => sum + s.questions.length, 0);
+  const blueprintItems = useMemo(() => {
+    const bankById = new Map(bankQuestions.map((b) => [b.id, b]));
+    return sections.flatMap((s) =>
+      s.questions.map((q) => {
+        const b = bankById.get(q.questionId);
+        return { type: q.type, points: q.points, difficulty: b?.difficulty ?? null, tags: b?.tags ?? [], contentJson: q.contentJson ?? null };
+      })
+    );
+  }, [sections, bankQuestions]);
 
   return (
     <div className="flex h-[calc(100vh-3.5rem)]">
@@ -636,7 +646,10 @@ export default function ComposerPage() {
         />
 
         {/* Prévia A4 */}
-        <div className="flex-1 overflow-auto p-8 flex justify-center">
+        <div className="flex-1 overflow-auto p-8 flex flex-col items-center gap-6">
+          <div className="w-[210mm] max-w-full">
+            <ExamBlueprintCard items={blueprintItems} />
+          </div>
           <div className="w-[210mm] exam-paper-bg shadow-xl rounded-sm border p-12 font-exam text-sm leading-relaxed" style={{ minHeight: "297mm", columnFill: "auto" }}>
             {/* Page break indicators every ~297mm are visual only; actual pagination is handled in PDF export */}
             {/* Cabeçalho */}

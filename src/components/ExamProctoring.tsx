@@ -15,6 +15,8 @@ export interface ProctoringConfig {
   requirePhoto?: boolean;
   periodicPhotos?: boolean;
   photoIntervalMinutes?: number;
+  /** Dias até as fotos serem apagadas (padrão 30). */
+  photoRetentionDays?: number;
   watermark?: boolean;
   maxViolations?: number;
 }
@@ -382,9 +384,18 @@ export default function ExamProctoring({
               )}
               <li className="flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 mt-0.5 text-warning-ink shrink-0" />
-                Registro completo de todas as suas ações (log de auditoria)
+                Registro dos eventos de segurança da prova (saída da tela cheia, cópia e colagem, troca de janela) e do tipo do seu dispositivo
               </li>
             </ul>
+            {(config.requirePhoto || config.periodicPhotos) && (
+              <div className="space-y-1.5 rounded-md border bg-sunken p-3 text-xs text-muted-foreground">
+                <p className="font-medium text-foreground">Sobre as suas fotos (LGPD)</p>
+                <p><strong>Finalidade:</strong> confirmar a sua identidade e a integridade desta avaliação. Não há reconhecimento facial automático nem uso para outro fim.</p>
+                <p><strong>Quem acessa:</strong> apenas o professor responsável por esta prova.</p>
+                <p><strong>Por quanto tempo:</strong> as fotos são apagadas automaticamente {Math.max(7, Number(config.photoRetentionDays) || 30)} dias depois da prova.</p>
+                <p><strong>Seus direitos:</strong> você pode pedir ao professor informação sobre os seus dados e a exclusão antecipada das fotos.</p>
+              </div>
+            )}
             {config.maxViolations && (
               <p className="rounded-md bg-destructive/10 p-3 text-xs text-destructive font-medium mt-2">
                 Limite de {config.maxViolations} violações. Exceder bloqueará sua prova.

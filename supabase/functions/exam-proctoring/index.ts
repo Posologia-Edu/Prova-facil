@@ -50,6 +50,76 @@ async function assertPublicationOwner(req: Request, supabase: any, publicationId
   return { userId };
 }
 
+const DEFAULT_RETENTION_DAYS = 30;
+const MIN_RETENTION_DAYS = 7;
+const MAX_RETENTION_DAYS = 365;
+
+function retentionDaysOf(cfg: any): number {
+  const n = Math.round(Number(cfg?.photoRetentionDays));
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_RETENTION_DAYS;
+  return Math.max(MIN_RETENTION_DAYS, Math.min(MAX_RETENTION_DAYS, n));
+}
+
+/** Apaga do storage todas as fotos de uma sessão e marca a sessão. Devolve quantos arquivos saíram. */
+async function purgeSessionPhotos(supabase: any, sessionId: string, reason: string): Promise<number> {
+  let removed = 0;
+  // o storage lista no máximo 1000 por chamada; repete até esvaziar a pasta
+  for (let round = 0; round < 20; round++) {
+    const { data: files, error } = await supabase.storage.from("exam-proctoring").list(sessionId, { limit: 1000 });
+    if (error) throw error;
+    if (!files || files.length === 0) break;
+    const paths = files.filter((f: any) => f.name).map((f: any) => `${sessionId}/${f.name}`);
+    const { error: rmErr } = await supabase.storage.from("exam-proctoring").remove(paths);
+    if (rmErr) throw rmErr;
+    removed += paths.length;
+    if (files.length < 1000) break;
+  }
+  await supabase
+    .from("exam_sessions")
+    .update({ photo_url: null, photos_purged_at: new Date().toISOString() })
+    .eq("id", sessionId);
+  await supabase.from("exam_audit_logs").insert({
+    session_id: sessionId,
+    event_type: "photos_purged",
+    event_data: { reason, files: removed },
+  });
+  return removed;
+}
+
+/** Rotina de retenção: apaga as fotos das sessões cujo prazo venceu. Roda sob demanda (sem agendador). */
+async function purgeExpiredPhotos(supabase: any, maxSessions = 25): Promise<{ sessions: number; files: number }> {
+  const oldest = new Date(Date.now() - MIN_RETENTION_DAYS * 86400_000).toISOString();
+  const { data: candidates } = await supabase
+    .from("exam_sessions")
+    .select("id, started_at, finished_at, status, exam_publications(exams(proctoring_config))")
+    .not("photo_url", "is", null)
+    .is("photos_purged_at", null)
+    .lt("started_at", oldest)
+    .order("started_at", { ascending: true })
+    .limit(maxSessions * 4);
+  let sessions = 0;
+  let files = 0;
+  for (const s of candidates || []) {
+    if (sessions >= maxSessions) break;
+    const days = retentionDaysOf((s as any).exam_publications?.exams?.proctoring_config);
+    const base = new Date((s as any).finished_at || (s as any).started_at).getTime();
+    if (!Number.isFinite(base) || Date.now() < base + days * 86400_000) continue;
+    try {
+      files += await purgeSessionPhotos(supabase, (s as any).id, "retention_expired");
+      sessions++;
+    } catch (e) {
+      console.error("purge error", (s as any).id, e);
+    }
+  }
+  return { sessions, files };
+}
+
+function runInBackground(p: Promise<unknown>) {
+  const rt = (globalThis as any).EdgeRuntime;
+  if (rt?.waitUntil) rt.waitUntil(p.catch((e) => console.error("background error", e)));
+  else p.catch((e) => console.error("background error", e));
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -125,6 +195,9 @@ Deno.serve(async (req) => {
         }
       }
 
+      // Aproveita o início de uma sessão para varrer as fotos vencidas (não há agendador no projeto)
+      if (eventType === "session_started") runInBackground(purgeExpiredPhotos(supabase, 10));
+
       if (eventType === "session_started" && safeData.fingerprint) {
         await supabase
           .from("exam_sessions")
@@ -183,7 +256,7 @@ Deno.serve(async (req) => {
       if (sess && !sess.photo_url) {
         await supabase
           .from("exam_sessions")
-          .update({ photo_url: filePath })
+          .update({ photo_url: filePath, photos_purged_at: null })
           .eq("id", sessionId);
       }
 
@@ -205,24 +278,41 @@ Deno.serve(async (req) => {
 
       const { data: sessions } = await supabase
         .from("exam_sessions")
-        .select("id, student_name, student_email, status, violation_count, device_fingerprint, photo_url")
+        .select("id, student_name, student_email, status, violation_count, device_fingerprint, photo_url, photos_purged_at")
         .eq("publication_id", publicationId)
         .order("violation_count", { ascending: false });
 
-      if (!sessions) return json({ sessions: [], logs: [], photoPaths: {} });
+      if (!sessions) return json({ sessions: [], logs: [], photoPaths: {}, retentionDays: DEFAULT_RETENTION_DAYS });
+
+      // A visita do professor também varre as fotos vencidas (deste e de outros exames)
+      try { await purgeExpiredPhotos(supabase, 10); } catch (e) { console.error("purge on view", e); }
+
+      const { data: pubCfg } = await supabase
+        .from("exam_publications")
+        .select("exams(proctoring_config)")
+        .eq("id", publicationId)
+        .maybeSingle();
+      const retentionDays = retentionDaysOf((pubCfg as any)?.exams?.proctoring_config);
 
       const sessionIds = sessions.map(s => s.id);
 
-      let logs: any[] = [];
-      for (let i = 0; i < sessionIds.length; i += 50) {
+      // Todos os logs, em páginas (o limite do banco é 1000 linhas por consulta); teto de 20 mil para não estourar a resposta
+      const MAX_LOGS = 20000;
+      const logs: any[] = [];
+      for (let i = 0; i < sessionIds.length && logs.length < MAX_LOGS; i += 50) {
         const batch = sessionIds.slice(i, i + 50);
-        const { data } = await supabase
-          .from("exam_audit_logs")
-          .select("*")
-          .in("session_id", batch)
-          .order("created_at", { ascending: false })
-          .limit(500);
-        if (data) logs.push(...data);
+        for (let from = 0; logs.length < MAX_LOGS; from += 1000) {
+          const { data } = await supabase
+            .from("exam_audit_logs")
+            .select("*")
+            .in("session_id", batch)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, from + 999);
+          if (!data || data.length === 0) break;
+          logs.push(...data);
+          if (data.length < 1000) break;
+        }
       }
 
       const photoPaths: Record<string, string[]> = {};
@@ -230,14 +320,39 @@ Deno.serve(async (req) => {
         if (sess.photo_url || sess.violation_count > 0) {
           const { data: files } = await supabase.storage
             .from("exam-proctoring")
-            .list(sess.id, { limit: 50, sortBy: { column: "created_at", order: "asc" } });
+            .list(sess.id, { limit: 100, sortBy: { column: "created_at", order: "asc" } });
           if (files && files.length > 0) {
             photoPaths[sess.id] = files.map(f => `${sess.id}/${f.name}`);
           }
         }
       }
 
-      return json({ sessions, logs, photoPaths });
+      return json({ sessions, logs, photoPaths, retentionDays, logsTruncated: logs.length >= MAX_LOGS });
+    }
+
+    if (action === "purge-photos") {
+      // O professor apaga agora as fotos de uma sessão ou de toda a aplicação, sem esperar o prazo
+      const { publicationId, sessionId } = body;
+      if (!publicationId) return json({ error: "Missing publicationId" }, 400);
+
+      const auth = await assertPublicationOwner(req, supabase, publicationId);
+      if (auth.errorResponse) return auth.errorResponse;
+
+      let query = supabase.from("exam_sessions").select("id").eq("publication_id", publicationId);
+      if (sessionId) query = query.eq("id", sessionId);
+      const { data: targets } = await query;
+
+      let files = 0;
+      let sessionsDone = 0;
+      for (const t of targets || []) {
+        try {
+          files += await purgeSessionPhotos(supabase, (t as any).id, "teacher_request");
+          sessionsDone++;
+        } catch (e) {
+          console.error("manual purge error", e);
+        }
+      }
+      return json({ success: true, sessions: sessionsDone, files });
     }
 
     if (action === "unlock-session") {

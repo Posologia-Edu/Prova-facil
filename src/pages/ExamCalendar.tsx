@@ -94,7 +94,7 @@ async function fetchEvents(): Promise<{ events: CalEvent[]; classes: { id: strin
 
   const [pubsRes, classesRes, circuitsRes] = await Promise.all([
     supabase.from("exam_publications")
-      .select("id, exam_id, start_at, end_at, access_code, is_active, time_limit_minutes, exams(title, status)")
+      .select("id, exam_id, start_at, end_at, access_code, is_active, time_limit_minutes, exams(title, status, class_id)")
       .eq("user_id", user.id),
     supabase.from("classes").select("id, name").eq("user_id", user.id).is("deleted_at", null),
     supabase.from("osce_circuits")
@@ -115,7 +115,7 @@ async function fetchEvents(): Promise<{ events: CalEvent[]; classes: { id: strin
     const st = EXAM_STATUS[eff] || EXAM_STATUS.draft;
     const title = pub.exams?.title || "Sem título";
     events.push({
-      id: `exam-${pub.id}`, kind: "exam", title, start, end, allDay: false, classId: null, className: null,
+      id: `exam-${pub.id}`, kind: "exam", title, start, end, allDay: false, classId: (pub.exams?.class_id as string | null) ?? null, className: pub.exams?.class_id ? classNames.get(pub.exams.class_id) ?? null : null,
       meta: `${pub.start_at ? "Início " + format(new Date(pub.start_at), "dd/MM HH:mm") : ""}${pub.end_at ? " · Fim " + format(new Date(pub.end_at), "dd/MM HH:mm") : ""} · ${pub.time_limit_minutes} min · Código ${pub.access_code}`.replace(/^ · /, ""),
       statusLabel: st.label, statusTone: st.tone,
       action: { to: `/monitoring/${pub.id}`, label: "Ver monitoramento" },
@@ -189,7 +189,6 @@ export default function ExamCalendarPage() {
     return all.filter((e) => {
       if (!kinds[e.kind]) return false;
       if (classFilter === "all") return true;
-      if (e.kind === "exam") return false;
       return e.classId === classFilter;
     });
   }, [data, kinds, classFilter]);
@@ -197,7 +196,7 @@ export default function ExamCalendarPage() {
   const counts = useMemo(() => {
     const c: Record<Kind, number> = { exam: 0, lesson: 0, osce: 0, holiday: 0 };
     (data?.events ?? []).forEach((e) => {
-      if (classFilter !== "all" && (e.kind === "exam" || e.classId !== classFilter)) return;
+      if (classFilter !== "all" && e.classId !== classFilter) return;
       c[e.kind]++;
     });
     return c;

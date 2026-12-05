@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { jsPDF } from "jspdf";
 import { useSubscription } from "@/hooks/use-subscription";
 import { PremiumGate } from "@/components/PremiumGate";
@@ -26,6 +26,16 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { FileDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { mcAlternatives } from "@/lib/question-validation";
+import {
+  answerKeyText,
+  bubbleCount,
+  escapeHtml,
+  escapeHtmlBr,
+  openAnswerLines,
+  seededRandom,
+  shuffleKeepingStems,
+} from "@/lib/exam-pdf-utils";
 
 export interface ExamQuestion {
   id: string;
@@ -56,78 +66,20 @@ interface ExamPDFExporterProps {
 
 const VERSION_LETTERS = ["A", "B", "C", "D"];
 
-function shuffleArray<T>(array: T[]): T[] {
-  const shuffled = [...array];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled;
+/** A versão A mantém a ordem da prova; as demais embaralham com semente fixa, então gerar de novo repete a mesma ordem. */
+function sectionsForVersion(sections: Section[], letter: string, examTitle: string): Section[] {
+  if (letter === "A") return sections;
+  const seed = `${examTitle}|${letter}|${sections.flatMap((s) => s.questions.map((q) => q.questionId)).join(",")}`;
+  const rand = seededRandom(seed);
+  return sections.map((section) => ({ ...section, questions: shuffleKeepingStems(section.questions, rand) }));
 }
 
-function shuffleSections(sections: Section[]): Section[] {
-  return sections.map((section) => ({
-    ...section,
-    questions: shuffleArray(section.questions),
-  }));
-}
-
-function getCorrectAnswer(q: ExamQuestion): string {
-  const c = q.contentJson;
-  if (!c) return "—";
-
-  if (q.type === "multiple_choice") {
-    const options = c.options;
-    if (Array.isArray(options)) {
-      const idx = options.findIndex((o: any) => o.isCorrect);
-      if (idx >= 0) {
-        const letter = String.fromCharCode(97 + idx);
-        return `${letter}) ${options[idx].text}`;
-      }
-    } else if (options && typeof options === "object") {
-      // Object format {a: "text", b: "text"} — use correct_answer key
-      const correctKey = c.correct_answer || c.correctAnswer;
-      if (correctKey && (options as Record<string, string>)[correctKey]) {
-        return `${correctKey}) ${(options as Record<string, string>)[correctKey]}`;
-      }
-    }
-    return c.correct_answer || c.correctAnswer || "—";
-  }
-
-  if (q.type === "true_false") {
-    const answer = c.correct_answer ?? c.correctAnswer ?? c.isTrue;
-    if (answer === true || answer === "true" || answer === "Verdadeiro") return "Verdadeiro";
-    if (answer === false || answer === "false" || answer === "Falso") return "Falso";
-    return String(answer ?? "—");
-  }
-
-  if (q.type === "matching") {
-    const pairs = c.pairs as { left: string; right: string }[] | undefined;
-    if (pairs) return pairs.map((p) => `${p.left} → ${p.right}`).join("; ");
-    return c.correct_answer || "—";
-  }
-
-  if (q.type === "open_ended") {
-    return c.expected_answer || c.expectedAnswer || c.correct_answer || "Resposta dissertativa";
-  }
-
-  return "—";
-}
-
-function getCorrectLetterOnly(q: ExamQuestion): string | null {
-  if (q.type !== "multiple_choice") return null;
-  const c = q.contentJson;
-  if (!c) return null;
-  const options = c.options;
-  if (Array.isArray(options)) {
-    const idx = options.findIndex((o: any) => o.isCorrect);
-    if (idx >= 0) return String.fromCharCode(65 + idx);
-  } else if (options && typeof options === "object") {
-    const correctKey = c.correct_answer || c.correctAnswer;
-    if (correctKey) return String(correctKey).toUpperCase();
-  }
-  return null;
-}
+const TYPE_LABELS: Record<string, string> = {
+  multiple_choice: "Múlt. Escolha",
+  true_false: "V ou F",
+  open_ended: "Dissertativa",
+  matching: "Associação",
+};
 
 export default function ExamPDFExporter({
   open,
@@ -146,7 +98,6 @@ export default function ExamPDFExporter({
   const [includeAnswerSheet, setIncludeAnswerSheet] = useState(false);
   const [versionCount, setVersionCount] = useState("1");
   const [isGenerating, setIsGenerating] = useState(false);
-  const renderRef = useRef<HTMLDivElement>(null);
 
   const formattedDate = (() => {
     try {
@@ -166,248 +117,202 @@ export default function ExamPDFExporter({
     const textWidth = pdf.getTextWidth(text);
     const cx = pageWidth / 2;
     const cy = pageHeight / 2;
-    pdf.text(text, cx - textWidth / 2 * Math.cos(Math.PI / 4), cy, {
-      angle: 45,
-    });
+    pdf.text(text, cx - textWidth / 2 * Math.cos(Math.PI / 4), cy, { angle: 45 });
     pdf.restoreGraphicsState();
+    pdf.setTextColor(0, 0, 0);
   }, []);
 
-  const addAnswerKeyPage = useCallback(
-    (pdf: jsPDF, versionSections: Section[], versionLetter: string) => {
-      pdf.addPage();
+  /** Página nova (ou a primeira, já existente) com a marca d'água, se ligada. */
+  const startPage = useCallback(
+    (pdf: jsPDF, isFirst: boolean) => {
+      if (!isFirst) pdf.addPage();
+      if (watermarkEnabled && watermarkText) addWatermark(pdf, watermarkText);
+    },
+    [watermarkEnabled, watermarkText, addWatermark]
+  );
+
+  // ---------- Gabarito (arquivo separado do da prova do aluno) ----------
+  const addAnswerKeyPages = useCallback(
+    (pdf: jsPDF, versionSections: Section[], versionLetter: string, isFirstPage: boolean, showVersion: boolean) => {
       const pageWidth = pdf.internal.pageSize.getWidth();
+      const col = { num: 15, section: 28, type: 62, pts: 86, answer: 100 };
+      const answerWidth = 96;
+      const lineH = 3.8;
       let y = 20;
 
-      // Header
-      pdf.setFontSize(14);
-      pdf.setFont("helvetica", "bold");
-      pdf.text("GABARITO — CHAVE DE CORREÇÃO", pageWidth / 2, y, { align: "center" });
-      y += 8;
+      const drawHeader = (first: boolean) => {
+        startPage(pdf, first);
+        y = 20;
+        pdf.setFontSize(14);
+        pdf.setFont("helvetica", "bold");
+        pdf.text("GABARITO — CHAVE DE CORREÇÃO", pageWidth / 2, y, { align: "center" });
+        y += 8;
+        pdf.setFontSize(10);
+        pdf.setFont("helvetica", "normal");
+        pdf.text(`${examTitle}${showVersion ? ` — Versão ${versionLetter}` : ""}`, pageWidth / 2, y, { align: "center" });
+        y += 6;
+        pdf.text(`${institutionName} | Prof. ${teacherName} | ${formattedDate}`, pageWidth / 2, y, { align: "center" });
+        y += 10;
+        pdf.setDrawColor(180, 180, 180);
+        pdf.setLineWidth(0.3);
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(8);
+        pdf.setFillColor(240, 240, 240);
+        pdf.rect(col.num - 2, y - 4, 185, 8, "F");
+        pdf.text("Nº", col.num, y);
+        pdf.text("Seção", col.section, y);
+        pdf.text("Tipo", col.type, y);
+        pdf.text("Pts", col.pts, y);
+        pdf.text("Resposta correta", col.answer, y);
+        y += 2;
+        pdf.line(col.num - 2, y, 198, y);
+        y += 5;
+      };
 
-      pdf.setFontSize(10);
-      pdf.setFont("helvetica", "normal");
-      pdf.text(`${examTitle} — Versão ${versionLetter}`, pageWidth / 2, y, { align: "center" });
-      y += 6;
-      pdf.text(`${institutionName} | Prof. ${teacherName} | ${formattedDate}`, pageWidth / 2, y, { align: "center" });
-      y += 10;
-
-      pdf.setDrawColor(180, 180, 180);
-      pdf.setLineWidth(0.3);
-
-      // Table header
-      const col1 = 15;
-      const col2 = 30;
-      const col3 = 65;
-      const col4 = 90;
-      const col5 = 110;
-      const rowH = 8;
-
-      pdf.setFont("helvetica", "bold");
-      pdf.setFontSize(8);
-      pdf.setFillColor(240, 240, 240);
-      pdf.rect(col1 - 2, y - 4, 185, rowH, "F");
-      pdf.text("Nº", col1, y);
-      pdf.text("Seção", col2, y);
-      pdf.text("Tipo", col3, y);
-      pdf.text("Pts", col4, y);
-      pdf.text("Resposta Correta", col5, y);
-      y += 2;
-      pdf.line(col1 - 2, y, 198, y);
-      y += 5;
-
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(8);
+      drawHeader(isFirstPage);
       let questionNum = 1;
       for (const section of versionSections) {
         for (const q of section.questions) {
           if (q.type === "case_stem") continue;
-          const typeLabel =
-            q.type === "multiple_choice" ? "Múlt. Escolha" :
-            q.type === "true_false" ? "V ou F" :
-            q.type === "open_ended" ? "Dissertativa" :
-            q.type === "matching" ? "Associação" : q.type;
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(8);
+          const answerLines: string[] = pdf.splitTextToSize(answerKeyText(q), answerWidth);
+          const rowH = Math.max(8, answerLines.length * lineH + 4);
 
-          const answer = getCorrectAnswer(q);
+          if (y + rowH > 280) drawHeader(false);
 
-          // Alternating row bg
           if (questionNum % 2 === 0) {
             pdf.setFillColor(248, 248, 248);
-            pdf.rect(col1 - 2, y - 4, 185, rowH, "F");
-          }
-
-          pdf.setFont("helvetica", "bold");
-          pdf.text(String(questionNum).padStart(2, "0"), col1, y);
-          pdf.setFont("helvetica", "normal");
-          pdf.text(section.name.substring(0, 20), col2, y);
-          pdf.text(typeLabel, col3, y);
-          pdf.text(`${q.points}`, col4, y);
-
-          // Truncate long answers
-          const maxAnswerWidth = 85;
-          let answerText = answer;
-          if (pdf.getTextWidth(answerText) > maxAnswerWidth) {
-            while (pdf.getTextWidth(answerText + "...") > maxAnswerWidth && answerText.length > 0) {
-              answerText = answerText.slice(0, -1);
-            }
-            answerText += "...";
+            pdf.rect(col.num - 2, y - 4, 185, rowH, "F");
           }
           pdf.setFont("helvetica", "bold");
-          pdf.text(answerText, col5, y);
+          pdf.text(String(questionNum).padStart(2, "0"), col.num, y);
           pdf.setFont("helvetica", "normal");
-
+          pdf.text(String(section.name).substring(0, 18), col.section, y);
+          pdf.text(TYPE_LABELS[q.type] || q.type, col.type, y);
+          pdf.text(`${q.points}`, col.pts, y);
+          pdf.setFont("helvetica", "bold");
+          pdf.text(answerLines, col.answer, y);
+          pdf.setFont("helvetica", "normal");
           y += rowH;
           questionNum++;
-
-          if (y > 270) {
-            pdf.addPage();
-            y = 20;
-          }
         }
       }
 
-      // Summary
-      y += 5;
+      y += 3;
+      if (y > 275) drawHeader(false);
       pdf.setLineWidth(0.5);
-      pdf.line(col1 - 2, y, 198, y);
+      pdf.line(col.num - 2, y, 198, y);
       y += 7;
-      const totalPts = versionSections.reduce((s, sec) => s + sec.questions.filter(q => q.type !== "case_stem").reduce((qs, q) => qs + q.points, 0), 0);
-      const totalQ = versionSections.reduce((s, sec) => s + sec.questions.filter(q => q.type !== "case_stem").length, 0);
+      const answerable = versionSections.flatMap((s) => s.questions).filter((q) => q.type !== "case_stem");
+      const totalPts = answerable.reduce((s, q) => s + q.points, 0);
       pdf.setFont("helvetica", "bold");
       pdf.setFontSize(9);
-      pdf.text(`Total: ${totalQ} questões — ${totalPts} pontos`, col1, y);
-
-      if (watermarkEnabled && watermarkText) {
-        addWatermark(pdf, watermarkText);
-      }
+      pdf.text(`Total: ${answerable.length} questões — ${Math.round(totalPts * 100) / 100} pontos`, col.num, y);
     },
-    [examTitle, institutionName, teacherName, formattedDate, watermarkEnabled, watermarkText, addWatermark]
+    [examTitle, institutionName, teacherName, formattedDate, startPage]
   );
 
-  const addAnswerSheetPage = useCallback(
-    (pdf: jsPDF, versionSections: Section[], versionLetter: string) => {
-      pdf.addPage();
+  // ---------- Cartão-resposta ----------
+  const addAnswerSheetPages = useCallback(
+    (pdf: jsPDF, versionSections: Section[], versionLetter: string, isFirstPage: boolean, showVersion: boolean) => {
       const pageWidth = pdf.internal.pageSize.getWidth();
-      let y = 20;
-
-      // Header
-      pdf.setFontSize(14);
-      pdf.setFont("helvetica", "bold");
-      pdf.text("CARTÃO-RESPOSTA", pageWidth / 2, y, { align: "center" });
-      y += 7;
-      pdf.setFontSize(10);
-      pdf.setFont("helvetica", "normal");
-      pdf.text(`${examTitle} — Versão ${versionLetter}`, pageWidth / 2, y, { align: "center" });
-      y += 6;
-      pdf.text(`${institutionName} | ${formattedDate}`, pageWidth / 2, y, { align: "center" });
-      y += 10;
-
-      // Student info fields
-      pdf.setFontSize(10);
-      pdf.setFont("helvetica", "normal");
-      pdf.text("Nome: ______________________________________________", 15, y);
-      pdf.text("RA: ________________", 145, y);
-      y += 10;
-
-      pdf.setDrawColor(150, 150, 150);
-      pdf.setLineWidth(0.3);
-      pdf.line(15, y, 195, y);
-      y += 8;
-
-      // Bubble grid
-      const options = ["A", "B", "C", "D", "E"];
+      const letters = ["A", "B", "C", "D", "E"];
       const colStart = 20;
       const bubbleR = 3;
       const colSpacing = 12;
       const rowSpacing = 9;
-      const numColStart = colStart;
       const optStart = colStart + 15;
-
-      // Column headers
-      pdf.setFontSize(8);
-      pdf.setFont("helvetica", "bold");
-      pdf.text("Nº", numColStart, y);
-      options.forEach((opt, i) => {
-        pdf.text(opt, optStart + i * colSpacing, y);
-      });
-
-      // Second column headers (for >25 questions)
       const col2Offset = 105;
-      const allQuestions: { num: number; type: string }[] = [];
-      let num = 1;
+      const perColumn = 25;
+      const perPage = perColumn * 2;
+
+      const all: { num: number; q: ExamQuestion }[] = [];
+      let n = 1;
       for (const section of versionSections) {
         for (const q of section.questions) {
           if (q.type === "case_stem") continue;
-          allQuestions.push({ num, type: q.type });
-          num++;
+          all.push({ num: n++, q });
         }
       }
+      const pageCount = Math.max(1, Math.ceil(all.length / perPage));
 
-      const hasCol2 = allQuestions.length > 25;
-      if (hasCol2) {
-        pdf.text("Nº", numColStart + col2Offset, y);
-        options.forEach((opt, i) => {
-          pdf.text(opt, optStart + col2Offset + i * colSpacing, y);
-        });
-      }
-      y += 6;
-
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(8);
-
-      const startY = y;
-      allQuestions.forEach((q, idx) => {
-        const inCol2 = idx >= 25;
-        const row = inCol2 ? idx - 25 : idx;
-        const xOffset = inCol2 ? col2Offset : 0;
-        const currentY = startY + row * rowSpacing;
-
-        if (currentY > 275) return; // safety
-
-        // Question number
+      for (let page = 0; page < pageCount; page++) {
+        startPage(pdf, isFirstPage && page === 0);
+        let y = 20;
+        pdf.setFontSize(14);
         pdf.setFont("helvetica", "bold");
-        pdf.text(String(q.num).padStart(2, "0"), numColStart + xOffset, currentY + 1);
+        pdf.text("CARTÃO-RESPOSTA", pageWidth / 2, y, { align: "center" });
+        y += 7;
+        pdf.setFontSize(10);
+        pdf.setFont("helvetica", "normal");
+        pdf.text(`${examTitle}${showVersion ? ` — Versão ${versionLetter}` : ""}${pageCount > 1 ? ` — folha ${page + 1} de ${pageCount}` : ""}`, pageWidth / 2, y, { align: "center" });
+        y += 6;
+        pdf.text(`${institutionName} | ${formattedDate}`, pageWidth / 2, y, { align: "center" });
+        y += 10;
+        pdf.text("Nome: ______________________________________________", 15, y);
+        pdf.text("RA: ________________", 145, y);
+        y += 10;
+        pdf.setDrawColor(150, 150, 150);
+        pdf.setLineWidth(0.3);
+        pdf.line(15, y, 195, y);
+        y += 8;
+
+        const items = all.slice(page * perPage, (page + 1) * perPage);
+        const hasCol2 = items.length > perColumn;
+        pdf.setFontSize(8);
+        pdf.setFont("helvetica", "bold");
+        const drawColHeader = (offset: number) => {
+          pdf.text("Nº", colStart + offset, y);
+          letters.forEach((l, i) => pdf.text(l, optStart + offset + i * colSpacing, y));
+        };
+        drawColHeader(0);
+        if (hasCol2) drawColHeader(col2Offset);
+        y += 6;
         pdf.setFont("helvetica", "normal");
 
-        if (q.type === "multiple_choice") {
-          // Draw bubbles
-          options.forEach((_, i) => {
-            const cx = optStart + xOffset + i * colSpacing;
-            pdf.circle(cx, currentY - 0.5, bubbleR);
-          });
-        } else if (q.type === "true_false") {
-          // V / F bubbles
-          pdf.setFontSize(7);
-          pdf.text("V", optStart + xOffset - 1, currentY + 1);
-          pdf.circle(optStart + xOffset, currentY - 0.5, bubbleR);
-          pdf.text("F", optStart + xOffset + colSpacing - 1, currentY + 1);
-          pdf.circle(optStart + xOffset + colSpacing, currentY - 0.5, bubbleR);
-          pdf.setFontSize(8);
-        } else {
-          // For open_ended / matching - show "Ver prova"
-          pdf.setFontSize(7);
-          pdf.setTextColor(150, 150, 150);
-          pdf.text("(ver prova)", optStart + xOffset, currentY + 1);
-          pdf.setTextColor(0, 0, 0);
-          pdf.setFontSize(8);
-        }
-      });
+        const startY = y;
+        items.forEach((item, idx) => {
+          const inCol2 = idx >= perColumn;
+          const row = inCol2 ? idx - perColumn : idx;
+          const xOffset = inCol2 ? col2Offset : 0;
+          const currentY = startY + row * rowSpacing;
 
-      // Footer instructions
-      const footerY = 280;
-      pdf.setFontSize(7);
-      pdf.setTextColor(120, 120, 120);
-      pdf.text("Preencha completamente o círculo correspondente à alternativa escolhida. Use caneta preta ou azul.", 15, footerY);
-      pdf.text("Não rasure nem amasse este cartão.", 15, footerY + 4);
-      pdf.setTextColor(0, 0, 0);
+          pdf.setFontSize(8);
+          pdf.setFont("helvetica", "bold");
+          pdf.text(String(item.num).padStart(2, "0"), colStart + xOffset, currentY + 1);
+          pdf.setFont("helvetica", "normal");
 
-      if (watermarkEnabled && watermarkText) {
-        addWatermark(pdf, watermarkText);
+          if (item.q.type === "multiple_choice") {
+            const count = bubbleCount(item.q);
+            for (let i = 0; i < count; i++) pdf.circle(optStart + xOffset + i * colSpacing, currentY - 0.5, bubbleR);
+          } else if (item.q.type === "true_false") {
+            pdf.setFontSize(7);
+            pdf.text("V", optStart + xOffset - 1, currentY + 1);
+            pdf.circle(optStart + xOffset + 5, currentY - 0.5, bubbleR);
+            pdf.text("F", optStart + xOffset + colSpacing + 4, currentY + 1);
+            pdf.circle(optStart + xOffset + colSpacing + 9, currentY - 0.5, bubbleR);
+            pdf.setFontSize(8);
+          } else {
+            pdf.setFontSize(7);
+            pdf.setTextColor(150, 150, 150);
+            pdf.text("(responder na prova)", optStart + xOffset, currentY + 1);
+            pdf.setTextColor(0, 0, 0);
+            pdf.setFontSize(8);
+          }
+        });
+
+        pdf.setFontSize(7);
+        pdf.setTextColor(120, 120, 120);
+        pdf.text("Preencha completamente o círculo correspondente à alternativa escolhida. Use caneta preta ou azul.", 15, 285);
+        pdf.text("Não rasure nem amasse este cartão.", 15, 289);
+        pdf.setTextColor(0, 0, 0);
       }
     },
-    [examTitle, institutionName, formattedDate, watermarkEnabled, watermarkText, addWatermark]
+    [examTitle, institutionName, formattedDate, startPage]
   );
 
-  // Render a single block (header, question, section title, footer) as an off-screen element and capture it as a canvas
+  // ---------- Prova do aluno (blocos HTML rasterizados) ----------
   const renderBlock = useCallback(async (html: string, width = 794): Promise<HTMLCanvasElement> => {
     const el = document.createElement("div");
     el.style.width = `${width}px`;
@@ -423,9 +328,11 @@ export default function ExamPDFExporter({
     el.style.padding = "0 60px";
     el.innerHTML = html;
     document.body.appendChild(el);
-    const canvas = await html2canvas(el, { scale: 2, useCORS: true, backgroundColor: "#ffffff", logging: false });
-    document.body.removeChild(el);
-    return canvas;
+    try {
+      return await html2canvas(el, { scale: 2, useCORS: true, backgroundColor: "#ffffff", logging: false });
+    } finally {
+      document.body.removeChild(el);
+    }
   }, []);
 
   const buildHeaderHTML = useCallback(async (versionLetter: string, examUniqueId: string) => {
@@ -434,9 +341,11 @@ export default function ExamPDFExporter({
 
     let qrImgTag = `<div style="width:70px;height:70px;border:1px dashed #ccc;text-align:center;line-height:70px;font-size:7px;color:#999;display:inline-block;">QR</div>`;
     try {
-      const qrDataUrl = await QRCode.toDataURL(examUniqueId, { width: 70, margin: 1, errorCorrectionLevel: 'M' });
+      const qrDataUrl = await QRCode.toDataURL(examUniqueId, { width: 70, margin: 1, errorCorrectionLevel: "M" });
       qrImgTag = `<img src="${qrDataUrl}" style="width:70px;height:70px;" />`;
-    } catch {}
+    } catch {
+      // sem QR: segue com o quadro tracejado
+    }
 
     return `
       <div style="padding-top:40px;padding-bottom:12px">
@@ -450,13 +359,13 @@ export default function ExamPDFExporter({
         </tr></table>
 
         <div style="border-top:2px solid #1a1a2e;border-bottom:2px solid #1a1a2e;padding:10px 0;margin:8px 0;text-align:center">
-          <p style="font-size:13px;font-weight:bold;text-transform:uppercase;letter-spacing:3px;margin:0 0 2px 0">${institutionName || ""}</p>
-          <p style="font-size:15px;font-weight:bold;margin:4px 0 0 0">${examTitle}${versionTag}</p>
+          <p style="font-size:13px;font-weight:bold;text-transform:uppercase;letter-spacing:3px;margin:0 0 2px 0">${escapeHtml(institutionName)}</p>
+          <p style="font-size:15px;font-weight:bold;margin:4px 0 0 0">${escapeHtml(examTitle)}${escapeHtml(versionTag)}</p>
         </div>
 
         <table style="width:100%;font-size:10px;color:#444;margin:6px 0;border-collapse:collapse"><tr>
-          <td style="text-align:left;padding:0">Professor(a): <strong>${teacherName}</strong></td>
-          <td style="text-align:right;padding:0">Data: <strong>${formattedDate}</strong></td>
+          <td style="text-align:left;padding:0">Professor(a): <strong>${escapeHtml(teacherName)}</strong></td>
+          <td style="text-align:right;padding:0">Data: <strong>${escapeHtml(formattedDate)}</strong></td>
         </tr></table>
 
         <div style="margin:10px 0;padding:8px 0;border-top:1px solid #ddd;border-bottom:1px solid #ddd">
@@ -469,10 +378,10 @@ export default function ExamPDFExporter({
         ${instructions ? `
         <div style="margin:8px 0;padding:8px 10px;background:#f8f8f8;border-left:3px solid #1a1a2e;font-size:10px;color:#444">
           <p style="margin:0 0 4px 0;font-weight:bold;text-transform:uppercase;font-size:9px;letter-spacing:1px;color:#1a1a2e">Instruções</p>
-          <p style="margin:0;line-height:1.5">${instructions}</p>
+          <p style="margin:0;line-height:1.5">${escapeHtmlBr(instructions)}</p>
         </div>` : ""}
 
-        <p style="font-size:7px;color:#bbb;margin:4px 0 0 0;text-align:right">ID: ${examUniqueId}</p>
+        <p style="font-size:7px;color:#bbb;margin:4px 0 0 0;text-align:right">ID: ${escapeHtml(examUniqueId)}</p>
       </div>
     `;
   }, [versionCount, institutionName, examTitle, teacherName, formattedDate, instructions]);
@@ -482,10 +391,10 @@ export default function ExamPDFExporter({
       <div style="padding:12px 0 6px 0;border-bottom:1.5px solid #1a1a2e;margin-bottom:4px">
         <table style="width:100%;border-collapse:collapse"><tr>
           <td style="padding:0;text-align:left">
-            <span style="font-size:11px;font-weight:bold;text-transform:uppercase;letter-spacing:2px;color:#1a1a2e">${sectionName}</span>
+            <span style="font-size:11px;font-weight:bold;text-transform:uppercase;letter-spacing:2px;color:#1a1a2e">${escapeHtml(sectionName)}</span>
           </td>
           <td style="padding:0;text-align:right">
-            <span style="font-size:9px;color:#888">${totalPts} pts</span>
+            <span style="font-size:9px;color:#888">${escapeHtml(totalPts)} pts</span>
           </td>
         </tr></table>
       </div>
@@ -497,33 +406,24 @@ export default function ExamPDFExporter({
       return `
         <div style="padding:10px 12px;margin:6px 0 8px 0;background:#f5f1e8;border-left:4px solid #1a1a2e;border-radius:2px">
           <p style="margin:0 0 4px 0;font-size:8px;font-weight:bold;text-transform:uppercase;letter-spacing:1.5px;color:#1a1a2e">Enunciado base</p>
-          <p style="margin:0;font-size:11px;line-height:1.55;white-space:pre-wrap">${q.title}</p>
+          <p style="margin:0;font-size:11px;line-height:1.55">${escapeHtmlBr(q.title)}</p>
         </div>
       `;
     }
     let html = `
       <div style="padding:8px 0 10px 0;border-bottom:1px dotted #e0e0e0;margin-bottom:2px">
         <p style="margin:0 0 4px 0">
-          <span style="font-weight:bold;font-size:11px;color:#1a1a2e;margin-right:6px">${String(questionNum).padStart(2, '0')}.</span>
-          <span style="font-size:11px">${q.title}</span>
-          <span style="font-size:8px;color:#999;margin-left:6px">[${q.points} pts]</span>
+          <span style="font-weight:bold;font-size:11px;color:#1a1a2e;margin-right:6px">${String(questionNum).padStart(2, "0")}.</span>
+          <span style="font-size:11px">${escapeHtmlBr(q.title)}</span>
+          <span style="font-size:8px;color:#999;margin-left:6px">[${escapeHtml(q.points)} pts]</span>
         </p>`;
 
     if (q.type === "multiple_choice") {
-      const opts = q.contentJson?.options;
-      if (opts && typeof opts === "object" && !Array.isArray(opts)) {
-        const entries = Object.entries(opts as Record<string, string>).sort(([a], [b]) => a.localeCompare(b));
+      const alts = mcAlternatives(q.contentJson);
+      if (alts.length > 0) {
         html += `<div style="margin:4px 0 0 22px;font-size:10px;color:#333">`;
-        entries.forEach(([letter, text]) => {
-          html += `<p style="margin:2px 0"><span style="font-weight:bold;margin-right:4px">${letter.toUpperCase()})</span> ${text}</p>`;
-        });
-        html += `</div>`;
-      } else if (Array.isArray(opts) && opts.length > 0) {
-        html += `<div style="margin:4px 0 0 22px;font-size:10px;color:#333">`;
-        opts.forEach((opt: any, i: number) => {
-          const letter = String.fromCharCode(65 + i);
-          const text = typeof opt === "string" ? opt : opt.text;
-          html += `<p style="margin:2px 0"><span style="font-weight:bold;margin-right:4px">${letter})</span> ${text}</p>`;
+        alts.forEach((a) => {
+          html += `<p style="margin:2px 0"><span style="font-weight:bold;margin-right:4px">${escapeHtml(a.letter.toUpperCase())})</span> ${escapeHtml(a.text)}</p>`;
         });
         html += `</div>`;
       } else {
@@ -537,7 +437,8 @@ export default function ExamPDFExporter({
     } else if (q.type === "true_false") {
       html += `<p style="margin:4px 0 0 22px;font-size:10px;color:#444">(  ) Verdadeiro &nbsp;&nbsp;&nbsp;&nbsp; (  ) Falso</p>`;
     } else if (q.type === "open_ended") {
-      html += `<div style="margin:6px 0 0 22px;height:60px;border-bottom:1px solid #ccc"></div>`;
+      const lines = openAnswerLines(q.points);
+      html += `<div style="margin:6px 0 0 22px">${Array.from({ length: lines }, () => `<div style="height:22px;border-bottom:1px solid #ccc"></div>`).join("")}</div>`;
     } else if (q.type === "matching") {
       const colA = q.contentJson?.column_a as string[] | undefined;
       const colB = q.contentJson?.column_b as string[] | undefined;
@@ -545,16 +446,17 @@ export default function ExamPDFExporter({
         html += `<table style="margin:4px 0 0 22px;font-size:10px;color:#333;width:calc(100% - 22px);border-collapse:collapse"><tr>
           <td style="vertical-align:top;width:48%;padding:0">
             <p style="font-weight:bold;margin:0 0 4px 0;font-size:9px;text-transform:uppercase;letter-spacing:1px">Coluna A</p>`;
-        colA.forEach((item, i) => { html += `<p style="margin:2px 0">${i + 1}. ${item}</p>`; });
+        colA.forEach((item, i) => { html += `<p style="margin:2px 0">${i + 1}. ${escapeHtml(item)}</p>`; });
         html += `</td><td style="vertical-align:top;width:48%;padding:0 0 0 16px">
             <p style="font-weight:bold;margin:0 0 4px 0;font-size:9px;text-transform:uppercase;letter-spacing:1px">Coluna B</p>`;
-        colB.forEach((item, i) => { html += `<p style="margin:2px 0">${String.fromCharCode(65 + i)}) ${item}</p>`; });
-        html += `</td></tr></table>`;
+        colB.forEach((item, i) => { html += `<p style="margin:2px 0">${String.fromCharCode(65 + i)}) ${escapeHtml(item)}</p>`; });
+        html += `</td></tr></table>
+          <p style="margin:6px 0 0 22px;font-size:10px;color:#444">Respostas: ${colA.map((_, i) => `${i + 1} → ____`).join(" &nbsp; ")}</p>`;
       } else {
         const pairs = q.contentJson?.pairs as { left: string }[] | undefined;
         if (pairs && pairs.length > 0) {
           html += `<div style="margin:4px 0 0 22px;font-size:10px;color:#333">`;
-          pairs.forEach((p) => { html += `<p style="margin:2px 0">(  ) ${p.left} — ________________________</p>`; });
+          pairs.forEach((p) => { html += `<p style="margin:2px 0">(  ) ${escapeHtml(p.left)} — ________________________</p>`; });
           html += `</div>`;
         }
       }
@@ -584,38 +486,34 @@ export default function ExamPDFExporter({
     setIsGenerating(true);
     try {
       const numVersions = parseInt(versionCount);
-      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-      let isFirstVersion = true;
+      const multi = numVersions > 1;
+      const studentPdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const keyPdf = includeAnswerKey ? new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" }) : null;
+      let firstStudentPage = true;
+      let firstKeyPage = true;
 
       const A4_WIDTH_MM = 210;
       const A4_HEIGHT_MM = 297;
-      const PAGE_MARGIN_TOP_MM = 0; // header block has its own padding
       const PAGE_MARGIN_BOTTOM_MM = 15;
       const CONTENT_WIDTH_PX = 794;
-
-      // Convert canvas pixel height to mm
       const pxToMM = (canvas: HTMLCanvasElement) => (canvas.height * A4_WIDTH_MM) / canvas.width;
+      const batchId = Date.now().toString(36).toUpperCase();
 
       for (let v = 0; v < numVersions; v++) {
         const versionLetter = VERSION_LETTERS[v];
-        const versionSections = numVersions > 1 ? shuffleSections(sections) : sections;
-        const examUniqueId = `PF-${Date.now().toString(36).toUpperCase()}-${versionLetter}`;
+        const versionSections = sectionsForVersion(sections, versionLetter, examTitle);
+        const examUniqueId = `PF-${batchId}-${versionLetter}`;
 
-        // Pre-render all blocks as canvases
         type Block = { canvas: HTMLCanvasElement; heightMM: number };
         const blocks: Block[] = [];
 
-        // Header block
-        const headerHTML = await buildHeaderHTML(versionLetter, examUniqueId);
-        const headerCanvas = await renderBlock(headerHTML, CONTENT_WIDTH_PX);
+        const headerCanvas = await renderBlock(await buildHeaderHTML(versionLetter, examUniqueId), CONTENT_WIDTH_PX);
         blocks.push({ canvas: headerCanvas, heightMM: pxToMM(headerCanvas) });
 
-        // Questions
         let questionNum = 1;
         for (const section of versionSections) {
-          // Section title
-          const totalPts = section.questions.filter(q => q.type !== "case_stem").reduce((s, q) => s + q.points, 0);
-          const secCanvas = await renderBlock(buildSectionTitleHTML(section.name, totalPts), CONTENT_WIDTH_PX);
+          const totalPts = section.questions.filter((q) => q.type !== "case_stem").reduce((s, q) => s + q.points, 0);
+          const secCanvas = await renderBlock(buildSectionTitleHTML(section.name, Math.round(totalPts * 100) / 100), CONTENT_WIDTH_PX);
           blocks.push({ canvas: secCanvas, heightMM: pxToMM(secCanvas) });
 
           for (const q of section.questions) {
@@ -626,18 +524,15 @@ export default function ExamPDFExporter({
           }
         }
 
-        // Now paginate: fit blocks into pages without cutting
+        // Paginação sem cortar blocos
         const FOOTER_HEIGHT_MM = 12;
         const usableHeight = A4_HEIGHT_MM - PAGE_MARGIN_BOTTOM_MM - FOOTER_HEIGHT_MM;
         const pages: Block[][] = [[]];
         const pageYs: number[] = [0];
-
         for (const block of blocks) {
           const currentPage = pages.length - 1;
           const currentY = pageYs[currentPage];
-
           if (currentY + block.heightMM > usableHeight && pages[currentPage].length > 0) {
-            // Start new page
             pages.push([block]);
             pageYs.push(block.heightMM);
           } else {
@@ -645,49 +540,44 @@ export default function ExamPDFExporter({
             pageYs[currentPage] = currentY + block.heightMM;
           }
         }
-
         const totalPages = pages.length;
 
-        // Render footer canvases
         const footerCanvases: HTMLCanvasElement[] = [];
         for (let p = 0; p < totalPages; p++) {
-          const fc = await renderBlock(buildFooterHTML(p + 1, totalPages), CONTENT_WIDTH_PX);
-          footerCanvases.push(fc);
+          footerCanvases.push(await renderBlock(buildFooterHTML(p + 1, totalPages), CONTENT_WIDTH_PX));
         }
 
-        // Draw pages
         for (let p = 0; p < totalPages; p++) {
-          if (!isFirstVersion || p > 0) pdf.addPage();
-          isFirstVersion = false;
+          if (!firstStudentPage) studentPdf.addPage();
+          firstStudentPage = false;
 
           let yMM = 0;
           for (const block of pages[p]) {
-            const imgData = block.canvas.toDataURL("image/jpeg", 0.95);
-            pdf.addImage(imgData, "JPEG", 0, yMM, A4_WIDTH_MM, block.heightMM);
+            studentPdf.addImage(block.canvas.toDataURL("image/jpeg", 0.95), "JPEG", 0, yMM, A4_WIDTH_MM, block.heightMM);
             yMM += block.heightMM;
           }
-
-          // Footer at bottom
-          const footerImg = footerCanvases[p].toDataURL("image/jpeg", 0.95);
           const footerH = pxToMM(footerCanvases[p]);
-          pdf.addImage(footerImg, "JPEG", 0, A4_HEIGHT_MM - PAGE_MARGIN_BOTTOM_MM - footerH, A4_WIDTH_MM, footerH);
-
-          if (watermarkEnabled && watermarkText) {
-            addWatermark(pdf, watermarkText);
-          }
+          studentPdf.addImage(footerCanvases[p].toDataURL("image/jpeg", 0.95), "JPEG", 0, A4_HEIGHT_MM - PAGE_MARGIN_BOTTOM_MM - footerH, A4_WIDTH_MM, footerH);
+          if (watermarkEnabled && watermarkText) addWatermark(studentPdf, watermarkText);
         }
 
         if (includeAnswerSheet) {
-          addAnswerSheetPage(pdf, versionSections, versionLetter);
+          addAnswerSheetPages(studentPdf, versionSections, versionLetter, false, multi);
         }
-        if (includeAnswerKey) {
-          addAnswerKeyPage(pdf, versionSections, versionLetter);
+        if (keyPdf) {
+          addAnswerKeyPages(keyPdf, versionSections, versionLetter, firstKeyPage, multi);
+          firstKeyPage = false;
         }
       }
 
-      const safeName = examTitle.replace(/[^a-zA-Z0-9À-ÿ\s-]/g, "").replace(/\s+/g, "-").toLowerCase();
-      pdf.save(`${safeName}.pdf`);
-      toast.success("PDF exportado com sucesso!");
+      const safeName = examTitle.replace(/[^a-zA-Z0-9À-ÿ\s-]/g, "").replace(/\s+/g, "-").toLowerCase() || "prova";
+      studentPdf.save(`${safeName}.pdf`);
+      if (keyPdf) {
+        // Segundo download um instante depois, para o navegador não bloquear
+        await new Promise((r) => setTimeout(r, 400));
+        keyPdf.save(`${safeName}-gabarito.pdf`);
+      }
+      toast.success(keyPdf ? "PDFs exportados: a prova do aluno e o gabarito, em arquivos separados." : "PDF exportado com sucesso!");
       onOpenChange(false);
     } catch (error) {
       console.error("Erro ao gerar PDF:", error);
@@ -695,7 +585,7 @@ export default function ExamPDFExporter({
     } finally {
       setIsGenerating(false);
     }
-  }, [sections, versionCount, renderBlock, buildHeaderHTML, buildSectionTitleHTML, buildQuestionHTML, buildFooterHTML, watermarkEnabled, watermarkText, addWatermark, includeAnswerKey, includeAnswerSheet, addAnswerKeyPage, addAnswerSheetPage, examTitle, onOpenChange]);
+  }, [sections, versionCount, renderBlock, buildHeaderHTML, buildSectionTitleHTML, buildQuestionHTML, buildFooterHTML, watermarkEnabled, watermarkText, addWatermark, includeAnswerKey, includeAnswerSheet, addAnswerKeyPages, addAnswerSheetPages, examTitle, onOpenChange]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -748,10 +638,10 @@ export default function ExamPDFExporter({
               />
               <div>
                 <Label htmlFor="answer-key" className="text-sm font-medium">
-                  Gabarito com chave de correção
+                  Gabarito em arquivo separado
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  Página com todas as respostas corretas para o professor
+                  Baixa um segundo PDF, só para o professor, com a resposta correta (e os critérios das dissertativas). Não vai junto com a prova do aluno.
                 </p>
               </div>
             </div>
@@ -767,7 +657,7 @@ export default function ExamPDFExporter({
                   Cartão-resposta (folha de respostas)
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  Folha com bolhas para o aluno marcar as respostas
+                  Folhas com bolhas para o aluno marcar as respostas (até 50 questões por folha)
                 </p>
               </div>
             </div>
@@ -790,7 +680,7 @@ export default function ExamPDFExporter({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              Cada versão terá as questões em ordem diferente dentro de cada seção.
+              A versão A mantém a ordem da prova; as outras trocam a ordem das questões dentro de cada seção, sem separar o enunciado-base das questões que dependem dele. Gerar de novo repete a mesma ordem. O gabarito de cada versão sai no PDF do gabarito.
             </p>
           </div>
         </div>
@@ -817,8 +707,6 @@ export default function ExamPDFExporter({
           )}
         </DialogFooter>
       </DialogContent>
-
-      <div ref={renderRef} className="hidden" />
     </Dialog>
   );
 }

@@ -78,6 +78,8 @@ import type { Json } from "@/integrations/supabase/types";
 import { computeExamStatus, examStatusConfig } from "@/lib/exam-status";
 import { checkExamForPublish, splitPoints, validateQuestion, mcAlternatives, hasErrors, type QuestionIssue } from "@/lib/question-validation";
 import { fetchAllRows, chunk } from "@/lib/paginate";
+import ExamBlueprintCard from "@/components/ExamBlueprintCard";
+import { analyzeItems, difficultyLabel, formatIndex, MIN_SAMPLE_DISCRIMINATION } from "@/lib/item-analysis";
 import { parseTeacherScore, saveTeacherReview, recalcSessionTotalDb } from "@/lib/exam-review";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -232,6 +234,7 @@ export default function ExamEditorPage() {
   const [proctoringPhoto, setProctoringPhoto] = useState(false);
   const [proctoringPeriodicPhotos, setProctoringPeriodicPhotos] = useState(false);
   const [proctoringPhotoInterval, setProctoringPhotoInterval] = useState("5");
+  const [proctoringRetentionDays, setProctoringRetentionDays] = useState("30");
   const [proctoringWatermark, setProctoringWatermark] = useState(false);
   const [proctoringMaxViolations, setProctoringMaxViolations] = useState("3");
   const [classId, setClassId] = useState<string | null>(null);
@@ -401,6 +404,7 @@ export default function ExamEditorPage() {
           setProctoringPhoto(!!pc.requirePhoto);
           setProctoringPeriodicPhotos(!!pc.periodicPhotos);
           setProctoringPhotoInterval(String(pc.photoIntervalMinutes || 5));
+          setProctoringRetentionDays(String(pc.photoRetentionDays || 30));
           setProctoringWatermark(!!pc.watermark);
           setProctoringMaxViolations(String(pc.maxViolations || 3));
         }
@@ -808,6 +812,28 @@ export default function ExamEditorPage() {
     return stats;
   }, [statsAnswers]);
 
+  const [openItems, setOpenItems] = useState<Set<string>>(new Set());
+  const itemStats = useMemo(() => {
+    const finishedIds = new Set(finishedSessions.map((s) => s.id));
+    const stats = analyzeItems(
+      finishedSessions as any,
+      statsAnswers.filter((a: any) => finishedIds.has(a.session_id)) as any,
+      overrides as any
+    );
+    const order = new Map(questions.map((q, i) => [q.questionId, i + 1]));
+    return stats
+      .map((s) => ({ ...s, order: order.get(s.questionId) ?? 999 }))
+      .sort((a, b) => a.order - b.order);
+  }, [finishedSessions, statsAnswers, overrides, questions]);
+
+  const blueprintItems = useMemo(() => {
+    const bankById = new Map(bankQuestions.map((b) => [b.id, b]));
+    return questions.map((q) => {
+      const b = bankById.get(q.questionId);
+      return { type: q.type, points: q.points, difficulty: b?.difficulty ?? null, tags: b?.tags ?? [], contentJson: q.content_json ?? b?.content_json ?? null };
+    });
+  }, [questions, bankQuestions]);
+
   const mostMissed = Object.entries(qStats)
     .map(([id, s]) => ({ id, text: s.text.slice(0, 80), errorRate: s.total > 0 ? (s.wrong / s.total) * 100 : 0, total: s.total, wrong: s.wrong, avgPts: s.total > 0 ? s.sumPoints / s.total : 0, maxPts: s.maxPts }))
     .filter(q => q.total >= 1)
@@ -866,12 +892,12 @@ export default function ExamEditorPage() {
     if (locked) { toast.error(lockedMessage); return; }
     const toAdd = bankQuestions.filter((q) => selectedBankIds.has(q.id));
     const startPos = questions.length;
-    const inserts = toAdd.map((q, i) => ({ exam_id: examId, question_id: q.id, position: startPos + i, points: 0.6 }));
+    const inserts = toAdd.map((q, i) => ({ exam_id: examId, question_id: q.id, position: startPos + i, points: q.type === "case_stem" ? 0 : 0.6 }));
     const { data, error } = await supabase.from("exam_questions").insert(inserts).select("id, question_id, position, points");
     if (error) { toast.error("Erro ao adicionar questões: " + friendlyDbError(error.message)); return; }
     const newQuestions: ExamQuestion[] = (data || []).map((eq) => {
       const bq = bankQuestions.find((b) => b.id === eq.question_id);
-      return { id: eq.id, questionId: eq.question_id, title: bq?.title || "Questão", type: bq?.type || "multiple_choice", points: Number(eq.points) || 0.6, content_json: bq?.content_json, reviewStatus: bq?.reviewStatus };
+      return { id: eq.id, questionId: eq.question_id, title: bq?.title || "Questão", type: bq?.type || "multiple_choice", points: Number(eq.points) || 0, content_json: bq?.content_json, reviewStatus: bq?.reviewStatus };
     });
     setQuestions((prev) => [...prev, ...newQuestions]);
     setSelectedBankIds(new Set());
@@ -1052,6 +1078,7 @@ export default function ExamEditorPage() {
         requirePhoto: proctoringPhoto,
         periodicPhotos: proctoringPeriodicPhotos,
         photoIntervalMinutes: parseInt(proctoringPhotoInterval) || 5,
+        photoRetentionDays: Math.max(7, Math.min(365, parseInt(proctoringRetentionDays) || 30)),
         watermark: proctoringWatermark,
         maxViolations: parseInt(proctoringMaxViolations) || 3,
       },
@@ -1352,6 +1379,8 @@ export default function ExamEditorPage() {
             </div>
           )}
 
+          <ExamBlueprintCard items={blueprintItems} />
+
           <div className="flex justify-end">
             <Button variant="ghost" onClick={() => navigate("/exams")}>Voltar</Button>
           </div>
@@ -1440,6 +1469,11 @@ export default function ExamEditorPage() {
               {proctoringPeriodicPhotos && (
                 <SettingRow title="Intervalo das selfies" hint="Em minutos (1 a 30)">
                   <Input type="number" min={1} max={30} value={proctoringPhotoInterval} onChange={(e) => setProctoringPhotoInterval(e.target.value)} className="h-8 w-20 text-right font-mono text-xs" />
+                </SettingRow>
+              )}
+              {(proctoringPhoto || proctoringPeriodicPhotos) && (
+                <SettingRow title="Guardar as fotos por" hint="Dias até a exclusão automática das fotos (7 a 365). O aluno é informado do prazo antes de começar">
+                  <Input type="number" min={7} max={365} value={proctoringRetentionDays} onChange={(e) => setProctoringRetentionDays(e.target.value)} className="h-8 w-20 text-right font-mono text-xs" />
                 </SettingRow>
               )}
               <SettingRow title="Marca d'água" hint="Nome e e-mail sobrepostos na tela">
@@ -1785,15 +1819,58 @@ export default function ExamEditorPage() {
               </Card>
 
               <Card className="p-6">
-                <h3 className="font-heading text-lg font-medium">Índice de facilidade</h3>
-                <p className="mb-4 mt-1 text-xs text-muted-foreground">Proporção de acertos de cada questão (D = acertos ÷ respostas). Valores muito baixos podem indicar gabarito errado ou enunciado confuso.</p>
+                <h3 className="font-heading text-lg font-medium">Análise de itens</h3>
+                <p className="mb-4 mt-1 text-xs text-muted-foreground">
+                  <strong>p</strong> = dificuldade (média de pontos obtidos; 0,30 a 0,95 é a faixa aceitável). <strong>D</strong> = discriminação (grupo alto − grupo baixo, 27% de cada ponta; abaixo de 0,15 é fraca e negativa indica problema). <strong>rpb</strong> = correlação do item com o resto da prova. Com menos de {MIN_SAMPLE_DISCRIMINATION} respostas, D e rpb não são calculados. Clique numa questão para ver as alternativas.
+                </p>
                 <div className="divide-y">
-                  {mostMissed.map((q, i) => {
-                    const disc = q.total > 0 ? (1 - q.errorRate / 100).toFixed(2) : "—";
+                  {itemStats.map((q) => {
+                    const open = openItems.has(q.questionId);
+                    const attention = q.flags.filter((f) => f.tone === "bad" || f.tone === "warn");
                     return (
-                      <div key={q.id} className="flex items-center justify-between gap-3 py-2.5">
-                        <p className="flex-1 truncate text-sm"><span className="mr-2 font-mono text-xs text-muted-foreground">Q{i + 1}</span>{q.text}</p>
-                        <StatusBadge tone={Number(disc) > 0.4 ? "ok" : Number(disc) > 0.2 ? "warn" : "bad"}>D = {disc}</StatusBadge>
+                      <div key={q.questionId} className="py-2.5">
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-3 text-left"
+                          onClick={() => setOpenItems((prev) => { const next = new Set(prev); if (next.has(q.questionId)) next.delete(q.questionId); else next.add(q.questionId); return next; })}
+                        >
+                          <span className="w-8 font-mono text-xs text-muted-foreground">Q{q.order}</span>
+                          <p className="min-w-0 flex-1 truncate text-sm">{q.text}</p>
+                          {attention.length > 0 && <StatusBadge tone={attention.some((f) => f.tone === "bad") ? "bad" : "warn"}>{attention.length} alerta{attention.length > 1 ? "s" : ""}</StatusBadge>}
+                          <span className="hidden font-mono text-xs tabular-nums text-muted-foreground sm:inline">p {formatIndex(q.p)} · D {formatIndex(q.d)} · rpb {formatIndex(q.rpb)}</span>
+                        </button>
+                        {open && (
+                          <div className="mt-3 space-y-3 pl-11">
+                            <p className="text-xs text-muted-foreground">
+                              {q.n} resposta(s) · {difficultyLabel(q.p)} · em branco: {q.blank} · grupos: {q.upperN} alto / {q.lowerN} baixo
+                            </p>
+                            {q.flags.map((f) => (
+                              <div key={f.code + f.detail} className="flex items-start gap-2 text-xs">
+                                <StatusBadge tone={f.tone === "neutral" ? "neutral" : f.tone}>{f.label}</StatusBadge>
+                                <span className="text-muted-foreground">{f.detail}</span>
+                              </div>
+                            ))}
+                            {q.alternatives.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="grid grid-cols-[2rem_1fr_4rem_3.5rem_3.5rem] gap-2 font-mono text-[10px] uppercase text-muted-foreground">
+                                  <span /><span>Alternativa</span><span className="text-right">Escolha</span><span className="text-right">Alto</span><span className="text-right">Baixo</span>
+                                </div>
+                                {q.alternatives.map((a) => (
+                                  <div key={a.letter} className="grid grid-cols-[2rem_1fr_4rem_3.5rem_3.5rem] items-center gap-2 text-xs">
+                                    <span className={`font-mono font-medium ${a.correct ? "text-success" : ""}`}>{a.letter.toUpperCase()}{a.correct ? " ✓" : ""}</span>
+                                    <div className="min-w-0">
+                                      <p className="truncate">{a.text}</p>
+                                      <Progress value={a.share * 100} className="mt-1 h-1" />
+                                    </div>
+                                    <span className="text-right tabular-nums">{Math.round(a.share * 100)}% ({a.count})</span>
+                                    <span className="text-right tabular-nums">{a.upper}</span>
+                                    <span className="text-right tabular-nums">{a.lower}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

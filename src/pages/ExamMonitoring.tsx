@@ -54,10 +54,13 @@ export default function ExamMonitoring() {
 
   // Security tab state
   const [securityData, setSecurityData] = useState<{
-    sessions: Array<{ id: string; student_name: string; student_email: string; status: string; violation_count: number; device_fingerprint: any; photo_url: string | null }>;
+    sessions: Array<{ id: string; student_name: string; student_email: string; status: string; violation_count: number; device_fingerprint: any; photo_url: string | null; photos_purged_at?: string | null }>;
     logs: Array<{ id: string; session_id: string; event_type: string; event_data: any; created_at: string }>;
     photoPaths: Record<string, string[]>;
+    retentionDays?: number;
+    logsTruncated?: boolean;
   } | null>(null);
+  const [purgingPhotos, setPurgingPhotos] = useState(false);
   const [loadingSecurity, setLoadingSecurity] = useState(false);
   const [selectedSecuritySession, setSelectedSecuritySession] = useState<string | null>(null);
   const [signedPhotoUrls, setSignedPhotoUrls] = useState<Record<string, string[]>>({});
@@ -311,6 +314,30 @@ export default function ExamMonitoring() {
       toast.error("Erro ao carregar dados de segurança.");
     }
     setLoadingSecurity(false);
+  };
+
+  const handlePurgePhotos = async () => {
+    if (!publicationId) return;
+    if (!window.confirm("Apagar agora todas as fotos da webcam desta aplicação? Isso não pode ser desfeito.")) return;
+    setPurgingPhotos(true);
+    try {
+      const headers = await getFunctionHeaders();
+      const res = await fetch(PROCTORING_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "purge-photos", publicationId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao apagar as fotos.");
+      toast.success(`Fotos apagadas (${data.files ?? 0} arquivo(s)).`);
+      setSignedPhotoUrls({});
+      await loadSecurityData();
+    } catch (error) {
+      console.error(error);
+      toast.error("Não foi possível apagar as fotos.");
+    } finally {
+      setPurgingPhotos(false);
+    }
   };
 
   const handleUnlockSession = async (sessionId: string) => {
@@ -581,6 +608,16 @@ export default function ExamMonitoring() {
                   <p className="flex-1 text-xs text-muted-foreground">Quando uma prova é bloqueada, o aluno só volta após desbloqueio manual do professor.</p>
                 )}
                 <Button variant="outline" size="sm" onClick={loadSecurityData}>Recarregar</Button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-xs text-muted-foreground">
+                <span>
+                  Fotos da webcam: apagadas automaticamente {securityData.retentionDays ?? 30} dias após a prova (o aluno é avisado). Só você acessa.
+                  {securityData.logsTruncated && " Mostrando os 20 mil registros mais recentes."}
+                </span>
+                <Button variant="outline" size="sm" disabled={purgingPhotos} onClick={handlePurgePhotos}>
+                  {purgingPhotos ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apagar fotos agora"}
+                </Button>
               </div>
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
