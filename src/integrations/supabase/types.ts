@@ -5967,9 +5967,11 @@ export type Database = {
           deleted_at: string | null
           difficulty: string
           embed_url: string | null
+          generation_meta: Json | null
           id: string
           media_urls: string[] | null
           parent_id: string | null
+          review_status: string
           superseded_by: string | null
           tags: string[] | null
           type: string
@@ -5984,9 +5986,11 @@ export type Database = {
           deleted_at?: string | null
           difficulty?: string
           embed_url?: string | null
+          generation_meta?: Json | null
           id?: string
           media_urls?: string[] | null
           parent_id?: string | null
+          review_status?: string
           superseded_by?: string | null
           tags?: string[] | null
           type?: string
@@ -6000,9 +6004,11 @@ export type Database = {
           deleted_at?: string | null
           difficulty?: string
           embed_url?: string | null
+          generation_meta?: Json | null
           id?: string
           media_urls?: string[] | null
           parent_id?: string | null
+          review_status?: string
           superseded_by?: string | null
           tags?: string[] | null
           type?: string
