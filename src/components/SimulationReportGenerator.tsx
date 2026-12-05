@@ -99,7 +99,8 @@ function parseRubric(feedback: string): RubricChunk[] {
   for (const part of parts) {
     const trimmed = part.trim();
     if (!trimmed) continue;
-    const m = trimmed.match(rx);
+    // Rótulo em caixa alta ("MOTIVO DO ENCAMINHAMENTO: Nota 1 — texto") ou rótulo natural seguido de "Nota x —" ("Medicamentos prévios: Nota 1,25 — texto")
+    const m = trimmed.match(rx) || trimmed.match(/^([^\n:]{2,90}):\s*Nota\s*([\d.,]+)(?:\s*de\s*[\d.,]+)?\s*(?:—|-|–)\s*(.*)$/is);
     if (m) chunks.push({ title: m[1].trim(), score: m[2]?.trim(), body: m[3].trim() });
     else if (chunks.length > 0) chunks[chunks.length - 1].body += "\n\n" + trimmed;
     else chunks.push({ title: "", body: trimmed });
@@ -451,11 +452,12 @@ function generatePdf(pair: PairReport, stageText: string, roomTitle: string, roo
     y += 3;
   };
 
-  if (pair.aiFeedback) {
-    renderFeedback("Análise da IA", pair.aiFeedback, [88, 80, 168], [242, 240, 252]);
-  }
+  // O parecer do professor vem primeiro: é o texto principal. A correção item a item vem depois e diz que teve apoio de IA.
   if (pair.adminFeedback) {
     renderFeedback("Parecer do Professor", pair.adminFeedback, NAVY, [239, 243, 250]);
+  }
+  if (pair.aiFeedback) {
+    renderFeedback("Correção por item (feita com apoio de IA)", pair.aiFeedback, [88, 80, 168], [242, 240, 252]);
   }
 
   // ═══════════════════════════════════════════════════════════

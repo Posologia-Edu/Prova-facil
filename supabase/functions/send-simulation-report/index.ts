@@ -83,7 +83,7 @@ serve(async (req) => {
         <div style="border: 1px solid #e5e7eb; border-top: none; padding: 20px; border-radius: 0 0 8px 8px;">
           <p>Olá, <strong>${escapeHtml(namesText)}</strong>,</p>
           <p>Segue em anexo o relatório detalhado da etapa <strong>${safeStageName}</strong> da sala <strong>${safeRoomTitle}</strong>.</p>
-          <p>O relatório inclui suas notas, feedback do professor e feedback da IA (quando disponível).</p>
+          <p>O relatório traz suas notas, o parecer do professor e, quando houver, a correção item a item feita com apoio de inteligência artificial.</p>
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
           <p style="font-size: 12px; color: #6b7280;">Este email foi enviado automaticamente pelo ProvaFácil.</p>
         </div>

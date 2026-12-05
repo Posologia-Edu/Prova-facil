@@ -60,32 +60,27 @@ function buildRubricPrompt(): string {
 }
 
 function formatFeedbackText(grading: any): string {
-  const lines: string[] = [];
-  lines.push("# Avaliação SOAP — Checklist de Auditoria\n");
+  // Cada dimensão vira um bloco "TÍTULO: Nota x — justificativa" (o relatório em PDF lê esse formato), seguido das perguntas-guia em texto simples.
+  const blocos: string[] = [];
   let total = 0;
+  const num = (n: number) => n.toFixed(1).replace(".", ",");
   for (const dim of RUBRIC) {
     const d = grading?.[dim.key] || {};
     const score = typeof d.score === "number" ? d.score : 0;
     total += score;
-    lines.push(`## ${dim.title}`);
-    lines.push(`**Nota: ${score.toFixed(1).replace(".", ",")} / ${dim.max.toString().replace(".", ",")}**\n`);
     const qArr = Array.isArray(d.questions) ? d.questions : [];
-    dim.questions.forEach((qText, i) => {
+    const perguntas = dim.questions.map((qText, i) => {
       const q = qArr[i] || {};
-      lines.push(`**Pergunta ${i + 1}:** ${qText}`);
-      if (q.positives) lines.push(`- ✅ Pontos positivos: ${q.positives}`);
-      if (q.improvements) lines.push(`- ⚠️ Pontos de melhoria: ${q.improvements}`);
-      lines.push("");
+      const partes = [qText];
+      if (q.positives) partes.push(`Bom: ${q.positives}`);
+      if (q.improvements) partes.push(`Melhorar: ${q.improvements}`);
+      return partes.join("\n");
     });
-    if (d.summary) {
-      lines.push(`_Justificativa da dimensão:_ ${d.summary}\n`);
-    }
+    blocos.push(`${dim.title.toUpperCase()}: Nota ${num(score)} de ${num(dim.max)} — ${d.summary || ""}`.trim());
+    blocos.push(...perguntas);
   }
-  lines.push(`---\n## Nota Final: ${total.toFixed(1).replace(".", ",")} / 10,0`);
-  if (grading?.final_comment) {
-    lines.push(`\n${grading.final_comment}`);
-  }
-  return lines.join("\n");
+  blocos.push(`NOTA FINAL: Nota ${num(total)} de 10,0 — ${grading?.final_comment || ""}`.trim());
+  return blocos.join("\n\n");
 }
 
 serve(async (req) => {
@@ -129,7 +124,9 @@ serve(async (req) => {
 ${buildRubricPrompt()}
 
 Instruções:
-- Use tom mentor, em 2ª pessoa ("Você...") e em português.
+- Escreva como um professor falando com o aluno: 2ª pessoa ("você"), português coloquial-profissional, direto. Em cada "positives" e "improvements": 1 a 2 frases, citando o trecho do SOAP e, nas melhorias, dizendo o que se esperava ali. Sem elogio vazio ("Parabéns", "Excelente", "Muito bem"), sem "o aluno", sem travessão, negrito, listas ou emojis, e sem repetir a pergunta-guia. Varie a construção entre as perguntas.
+- Seja justo: penalize o que está errado ou ausente, não o que foi escrito de forma diferente; sinônimos contam como acerto e erro de digitação não reduz a nota quando o conteúdo é inequívoco.
+- "summary" de cada dimensão e "final_comment": 1 a 2 frases em prosa, sem repetir o que já foi dito nas perguntas.
 - Para CADA pergunta-guia (2 por dimensão, 8 no total), forneça pontos positivos e pontos de melhoria específicos, citando trechos da resposta quando possível.
 - Atribua uma nota de 0 a 2,5 para cada dimensão (uma casa decimal), coerente com a análise das perguntas.
 - Se houver dados de anamnese, verifique a consistência entre o que foi coletado e o que foi transcrito no SOAP.
