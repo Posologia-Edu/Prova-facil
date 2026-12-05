@@ -4071,6 +4071,33 @@ export type Database = {
           },
         ]
       }
+      mock_trial_judge_codes: {
+        Row: {
+          code: string
+          created_at: string
+          mock_trial_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          code: string
+          created_at?: string
+          mock_trial_id: string
+        }
+        Update: {
+          code?: string
+          created_at?: string
+          mock_trial_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mock_trial_judge_codes_mock_trial_id_fkey"
+            columns: ["mock_trial_id"]
+            isOneToOne: true
+            referencedRelation: "mock_trials"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       mock_trial_peer_eval_tokens: {
         Row: {
           case_id: string
