@@ -191,21 +191,15 @@ serve(async (req) => {
       comparisonPrompt += "- ANTES de afirmar que algo 'faltou', releia a RESPOSTA DO ALUNO e CONFIRME que o termo ou conceito realmente NÃO aparece. Se aparecer (mesmo parafraseado), você DEVE creditar como acerto.\n";
       comparisonPrompt += "- É PROIBIDO dizer 'não identificou X' quando X aparece literalmente ou como sinônimo na resposta do aluno. Esse erro invalida a correção.\n";
       comparisonPrompt += "- Exemplo: se o espelho fala em 'omissão do Omeprazol' e o aluno escreve 'a omissão do omeprazol sem justificativa pode piorar...', isso É um acerto.\n\n";
-      comparisonPrompt += "FORMATO OBRIGATÓRIO DO FEEDBACK POR ITEM (siga EXATAMENTE este padrão):\n";
-      comparisonPrompt += "Cada feedback deve começar com o LABEL do item em CAIXA ALTA seguido de dois pontos, depois uma análise descritiva em prosa contínua (2 a 4 frases) que:\n";
-      comparisonPrompt += "  1) Diga o que o aluno mencionou/identificou (citando elementos clínicos NOMINAIS extraídos da resposta dele, parafraseados em linguagem técnica).\n";
-      comparisonPrompt += "  2) Compare com o espelho usando frases como 'o que está de acordo com o espelho' ou 'conforme esperado'.\n";
-      comparisonPrompt += "  3) Aponte com precisão o que ficou faltando ou divergiu, citando NOMINALMENTE os elementos ausentes (ex: 'no entanto, não abordou a necessidade de monitoramento de glicemia capilar e função renal').\n";
-      comparisonPrompt += "EXEMPLO DE FEEDBACK CORRETO (use este estilo SEMPRE):\n";
-      comparisonPrompt += "  'MOTIVO DO ENCAMINHAMENTO: O aluno mencionou a necessidade de avaliar possíveis interações medicamentosas, o que está de acordo com o espelho. No entanto, não abordou explicitamente a pneumonia comunitária e a antibioticoterapia venosa.'\n";
-      comparisonPrompt += "EXEMPLO DE FEEDBACK PROIBIDO (NUNCA escreva assim):\n";
-      comparisonPrompt += "  'LABEL: Nota: 1 — Menciona reavaliação da posologia.' (curto demais, sem comparação explícita com espelho, sem apontar o que faltou)\n";
-      comparisonPrompt += "REGRAS:\n";
-      comparisonPrompt += "- NUNCA inclua a nota dentro do texto do feedback (a nota vai no campo 'score' separado).\n";
-      comparisonPrompt += "- NUNCA escreva feedback de uma só linha curta. Mínimo de 2 frases completas por item.\n";
-      comparisonPrompt += "- SEMPRE comece com o LABEL em CAIXA ALTA seguido de dois pontos.\n";
-      comparisonPrompt += "- SEMPRE inclua os 3 elementos: o que acertou + comparação com espelho + o que faltou/divergiu nominalmente.\n";
-      comparisonPrompt += "- PROIBIDO frases vagas como 'resposta superficial', 'não abordou todos os aspectos', 'falhou em incluir elementos-chave'.\n\n";
+      comparisonPrompt += "COMO ESCREVER O FEEDBACK DE CADA ITEM (curto, direto e variado, como um professor falando com a dupla):\n";
+      comparisonPrompt += "- De 1 a 3 frases, em português coloquial-profissional, tratando a dupla por 'vocês'. Não escreva o nome do item em caixa alta nem repita o rótulo.\n";
+      comparisonPrompt += "- Diga o que está certo em poucas palavras concretas (o que foi citado) e diga o que faltou ou divergiu NOMINALMENTE, com o que se esperava ali.\n";
+      comparisonPrompt += "- Item sem problema: uma frase só. Item com falha: vá direto à falha e ao que se esperava.\n";
+      comparisonPrompt += "- NÃO use 'Parabéns', 'Muito bem', 'Excelente', 'perfeito', 'impecável'. NÃO use 'o aluno', 'de acordo com o espelho', 'conforme esperado', 'No entanto', 'Além disso', travessão, negrito nem listas.\n";
+      comparisonPrompt += "- NUNCA inclua a nota dentro do texto (a nota vai no campo 'score').\n";
+      comparisonPrompt += "- Varie a construção entre os itens: não comece todos do mesmo jeito.\n";
+      comparisonPrompt += "- PROIBIDO frases vagas como 'resposta superficial', 'não abordou todos os aspectos', 'falhou em incluir elementos-chave'.\n";
+      comparisonPrompt += "- Penalize o que o aluno errou, não o que ele escreveu de forma diferente do espelho: um detalhe clinicamente correto que não está no espelho NÃO reduz a nota.\n\n";
 
       keyFields.forEach((keyField: any, idx: number) => {
         const labelKey = (keyField.label || "").trim().toLowerCase();
@@ -254,6 +248,9 @@ serve(async (req) => {
       comparisonPrompt += `- Cada linha correta vale ${rowScore} ponto(s). Nota máxima do quadro = 5,0.\n`;
       comparisonPrompt += "- Para cada medicamento do espelho, verifique se o aluno o incluiu e compare Dose, Via, Horário, Finalidade e Observações.\n";
       comparisonPrompt += "- Atribua nota proporcional por linha: 100% se todos os campos batem com o espelho; 60-80% se faltar 1-2 detalhes menores; 30-50% se faltar dose/via/horário; 0% se medicamento ausente ou completamente errado.\n";
+      comparisonPrompt += "- medication_feedback: prosa corrida em 3 a 6 frases, falando com a dupla por 'vocês'. Cite só as linhas com problema (o que está errado ou faltou e o que se esperava); as corretas cabem numa frase. Sem 'Parabéns', sem 'o aluno', sem travessão e sem listar linha por linha.\n";
+      comparisonPrompt += "- Erro de digitação, unidade ausente ou formatação (ex.: 'metaprolol', '50' sem 'mg', '20bmg') NÃO reduz a nota quando o medicamento e a dose são inequivocamente identificáveis; cite como observação curta no feedback.\n";
+      comparisonPrompt += "- Um dado clinicamente correto que o espelho não traz (por exemplo, um intervalo de dose compatível) NÃO reduz a nota: só penalize o que está clinicamente errado ou ausente.\n";
       comparisonPrompt += "- Nota total do quadro = soma das notas das linhas, limitada a 5,0.\n";
       comparisonPrompt += "- IMPORTANTE: se o aluno enviou linhas (mesmo que com nomes de colunas diferentes), AVALIE-AS. Só diga 'não preencheu' se studentRows estiver realmente vazio.\n\n";
 
@@ -304,20 +301,17 @@ DIRETRIZES:
 - Para o quadro de medicamentos: SEMPRE avalie as linhas enviadas pelo aluno usando os labels do prompt.
 - PROIBIDO feedback genérico ("resposta superficial", "não abordou todos os aspectos", "falhou em incluir elementos-chave").
 
-FORMATO PADRONIZADO E OBRIGATÓRIO de cada referral_items.feedback (sem exceções):
-"<LABEL_DO_ITEM_EM_CAIXA_ALTA>: <descrição em prosa de 2 a 4 frases que (a) cita o que o aluno mencionou em linguagem técnica, (b) compara com o espelho usando expressões como 'o que está de acordo com o espelho' ou 'conforme esperado', (c) aponta NOMINALMENTE o que faltou ou divergiu>."
+FORMATO de cada referral_items.feedback: 1 a 3 frases, em prosa corrida e coloquial-profissional, falando com a dupla por "vocês", sem repetir o rótulo do item, sem "o aluno", sem "de acordo com o espelho" nem "conforme esperado", sem elogios vazios ("Parabéns", "Excelente", "Muito bem") e sem travessão. Diga o que está certo em poucas palavras concretas e, se faltou algo, diga nominalmente o que faltou e o que se esperava ali. Item sem problema: uma frase só. Varie a construção entre os itens.
 
-EXEMPLO CORRETO (siga este estilo SEMPRE):
-"MOTIVO DO ENCAMINHAMENTO: O aluno mencionou a necessidade de avaliar possíveis interações medicamentosas, o que está de acordo com o espelho. No entanto, não abordou explicitamente a pneumonia comunitária e a antibioticoterapia venosa."
+EXEMPLO CORRETO:
+"Vocês citaram as interações medicamentosas, mas não contextualizaram a pneumonia comunitária nem a antibioticoterapia venosa, que é o motivo da internação."
 
-EXEMPLO PROIBIDO (NUNCA escreva assim):
-"MOTIVO_DO_ENCAMINHAMENTO: Nota: 1 — Menciona reavaliação da posologia." (curto, sem comparação com espelho, sem apontar lacunas, com nota embutida)
+EXEMPLO PROIBIDO:
+"MOTIVO DO ENCAMINHAMENTO: O aluno mencionou X, o que está de acordo com o espelho. No entanto, não abordou Y."
 
 REGRAS DE FORMATO:
 - NUNCA inclua a nota dentro do texto (a nota vai no campo 'score' separado).
-- SEMPRE inicie com o LABEL em CAIXA ALTA + dois pontos.
-- Mínimo de 2 frases completas por item.
-- Mantenha o MESMO padrão estilístico para TODAS as duplas avaliadas — consistência é obrigatória.
+- A nota deve ser consistente entre as duplas; o texto não precisa ter o mesmo molde: escreva cada um do seu jeito.
 - Retorne via tool call. Garanta referral_total <= 5.0, medication_score <= 5.0 e total_score = referral_total + medication_score.`,
         },
         { role: "user", content: comparisonPrompt },

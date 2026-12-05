@@ -26,6 +26,7 @@ import ReconV2Painel from "@/components/reconciliation/ReconV2Painel";
 import ReconV2Grading from "@/components/reconciliation/ReconV2Grading";
 import ReconV2Lote from "@/components/reconciliation/ReconV2Lote";
 import ReconV2Panorama from "@/components/reconciliation/ReconV2Panorama";
+import EscreverFeedback from "@/components/feedback/EscreverFeedback";
 
 type FormField = {
   id: string;
@@ -248,7 +249,7 @@ export default function ReconciliationControl() {
 
       // Refresh admin fields with AI result
       if (data?.ai_score != null) setAdminScore(String(data.ai_score));
-      if (data?.ai_feedback) setAdminFeedback(data.ai_feedback);
+      // O texto final agora é escrito pelo botão "Escrever feedback" (antes o resumo estruturado da IA era colado aqui)
     } catch (err: any) {
       toast({ title: "Erro na correção", description: err.message, variant: "destructive" });
     } finally {
@@ -629,7 +630,25 @@ export default function ReconciliationControl() {
                     </div>
                     <div>
                       <Label>Feedback do Admin</Label>
-                      <Textarea value={adminFeedback} onChange={e => setAdminFeedback(e.target.value)} rows={4} placeholder="Feedback para a dupla..." />
+                      <EscreverFeedback
+                        area="reconciliation"
+                        roomId={roomId!}
+                        contexto="Reconciliação medicamentosa em dupla"
+                        nota={(() => { const n = Number(String(adminScore || selectedResponse.ai_score || "").replace(",", ".")); return adminScore !== "" || selectedResponse.ai_score != null ? (Number.isFinite(n) ? n : null) : null; })()}
+                        correcaoTexto={(() => {
+                          const j = selectedResponse.ai_feedback_json as any;
+                          if (!j) return "";
+                          if (typeof j === "string") return j;
+                          return Object.entries(j as Record<string, any>).map(([k, v]) => {
+                            const field = formFields.find(f => f.id === k);
+                            const rotulo = field?.label && !/^item[_ ]?\d+$/i.test(field.label) ? field.label : `Pergunta ${field?.label || k}`;
+                            return typeof v === "object" ? `${rotulo}: ${(v as any).feedback || ""} (nota ${(v as any).score ?? 0}${field?.max_score ? ` de ${field.max_score}` : ""})` : `${rotulo}: ${v}`;
+                          }).join(String.fromCharCode(10));
+                        })()}
+                        valorAtual={adminFeedback}
+                        onGerado={setAdminFeedback}
+                      />
+                      <Textarea className="mt-2" value={adminFeedback} onChange={e => setAdminFeedback(e.target.value)} rows={8} placeholder="Feedback para a dupla..." />
                     </div>
                     <Button onClick={saveAdminEvaluation}>Salvar Avaliação</Button>
                     </>

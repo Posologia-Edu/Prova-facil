@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { SimulationReportGenerator, type PairReport } from "@/components/SimulationReportGenerator";
 import { ModuleControlHeader } from "@/components/simulation/ModuleControlHeader";
+import EscreverFeedback from "@/components/feedback/EscreverFeedback";
 
 type FormField = { id: string; label: string; type: string; options?: string[]; max_score?: number };
 type MedColumn = { id: string; label: string };
@@ -830,7 +831,30 @@ export default function DocumentationControl() {
 
                     <div>
                       <Label>Feedback do Admin</Label>
-                      <Textarea value={adminFeedback} onChange={e => setAdminFeedback(e.target.value)} rows={4} placeholder="Feedback para a dupla..." />
+                      <EscreverFeedback
+                        area="documentation"
+                        roomId={roomId!}
+                        contexto="Documentação em dupla: ficha de encaminhamento e quadro resumo de medicamentos"
+                        nota={(() => { const t = computeTotal(); const n = Number(t.total); return (t.ref != null || t.med != null) && Number.isFinite(n) ? n : (Number(selectedReferralResp?.ai_score ?? 0) + Number(selectedMedResp?.ai_score ?? 0)) || null; })()}
+                        correcaoTexto={(() => {
+                          const partes: string[] = [];
+                          const rj = selectedReferralResp?.ai_feedback_json as any;
+                          if (rj && typeof rj === "object" && !Array.isArray(rj)) {
+                            partes.push("ENCAMINHAMENTO:");
+                            for (const [k, v] of Object.entries(rj as Record<string, any>)) {
+                              const f = referralFields.find(x => x.id === k);
+                              const rotulo = f?.label && !/^item[_ ]?\d+$/i.test(f.label) ? f.label : `Pergunta ${f?.label || k}`;
+                              partes.push(typeof v === "object" ? `${rotulo}: ${(v as any).feedback || ""} (nota ${(v as any).score ?? 0})` : `${rotulo}: ${v}`);
+                            }
+                          }
+                          const mj = selectedMedResp?.ai_feedback_json as any;
+                          if (mj) partes.push("QUADRO RESUMO DE MEDICAMENTOS:", typeof mj === "string" ? mj : mj.feedback || JSON.stringify(mj));
+                          return partes.join(String.fromCharCode(10));
+                        })()}
+                        valorAtual={adminFeedback}
+                        onGerado={setAdminFeedback}
+                      />
+                      <Textarea className="mt-2" value={adminFeedback} onChange={e => setAdminFeedback(e.target.value)} rows={8} placeholder="Feedback para a dupla..." />
                     </div>
                     <Button onClick={saveAdminEvaluation}>Salvar Avaliação</Button>
                   </CardContent>

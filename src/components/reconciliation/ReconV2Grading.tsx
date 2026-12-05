@@ -1,4 +1,5 @@
 import AjudaConfirmarIA from "@/components/simulation/AjudaConfirmarIA";
+import EscreverFeedback from "@/components/feedback/EscreverFeedback";
 import { useEffect, useState } from "react";
 import { AlertTriangle, Sparkles } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -234,7 +235,31 @@ Confirmar mesmo assim?`)) return;
 
       <div className="space-y-1.5">
         <Label className="text-xs">Comentário para a dupla (opcional)</Label>
-        <Textarea value={comentario} onChange={(e) => setComentario(e.target.value)} rows={3} />
+        <EscreverFeedback
+          area="reconciliation"
+          roomId={roomId}
+          contexto="Reconciliação medicamentosa v2 em dupla (BPMH, conciliação, SBAR e conversa com o prescritor)"
+          nota={nota}
+          correcaoTexto={(() => {
+            const NL = String.fromCharCode(10);
+            const linhas: string[] = [];
+            for (const c of RECON_V2_CRITERIOS) {
+              const n = respostas[c.id];
+              if (n === undefined && !just[c.id]) continue;
+              linhas.push(`${c.label.split("?")[0].slice(0, 90)}: ${just[c.id] || ""} (nota ${n === "__na__" ? "não se aplica" : `${n ?? "?"} de 4`})`);
+            }
+            const naoAchou = (dados?.matriz || []).filter((l: any) => l.achou === "nao").map((l: any) => `${l.medicamento}: ${l.descricao} Conduta esperada: ${l.acao_esperada}`);
+            if (naoAchou.length) linhas.push("DISCREPÂNCIAS QUE A DUPLA NÃO IDENTIFICOU:", ...naoAchou);
+            const parciais = (dados?.matriz || []).filter((l: any) => l.achou === "sim" && (l.acao === "nao" || l.acao === "parcial")).map((l: any) => `${l.medicamento}: achou, mas a conduta ficou ${l.acao === "nao" ? "ausente" : "incompleta"}. ${l.comentario || ""}`);
+            if (parciais.length) linhas.push("ACHARAM A DISCREPÂNCIA, MAS A CONDUTA FALHOU:", ...parciais);
+            if ((dados?.inventadas || []).length) linhas.push("APONTARAM PROBLEMAS QUE NÃO EXISTEM NO CASO:", ...(dados!.inventadas as string[]));
+            if (dados?.comentario) linhas.push(`RESUMO DA IA: ${dados.comentario}`);
+            return linhas.join(NL);
+          })()}
+          valorAtual={comentario}
+          onGerado={setComentario}
+        />
+        <Textarea value={comentario} onChange={(e) => setComentario(e.target.value)} rows={8} />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-sm">Nota da rubrica: {nota.toFixed(2).replace(".", ",")}/10</span>

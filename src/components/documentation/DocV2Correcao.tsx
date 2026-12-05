@@ -1,4 +1,5 @@
 import AjudaConfirmarIA from "@/components/simulation/AjudaConfirmarIA";
+import EscreverFeedback from "@/components/feedback/EscreverFeedback";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Sparkles } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -188,7 +189,26 @@ Confirmar mesmo assim?`)) return;
           ))}
           <div className="space-y-1">
             <Label htmlFor={`com-${response.id}`} className="text-xs">Comentário para a dupla</Label>
-            <Textarea id={`com-${response.id}`} rows={3} value={comentario} onChange={(e) => { setComentario(e.target.value); setConfirmada(false); }} />
+            <EscreverFeedback
+              area="documentation"
+              roomId={roomId}
+              contexto="Documentação clínica v2 em dupla: encaminhamento, intervenção, cartão de medicamentos e plano de cuidado"
+              nota={notaAtual}
+              correcaoTexto={(() => {
+                const linhas: string[] = [];
+                for (const c of criterios) {
+                  const n = respostas[c.id];
+                  if (n === undefined && !just[c.id]) continue;
+                  linhas.push(`${String(c.label).split("?")[0].slice(0, 100)}: ${just[c.id] || ""} (nota ${n === "__na__" ? "não se aplica" : `${n ?? "?"} de 4`})`);
+                }
+                if ((dados?.alertas || []).length) linhas.push("ERROS QUE PODERIAM CAUSAR DANO AO PACIENTE:", ...(dados!.alertas as string[]));
+                if (dados?.comentario) linhas.push(`RESUMO DA IA: ${dados.comentario}`);
+                return linhas.join(String.fromCharCode(10));
+              })()}
+              valorAtual={comentario}
+              onGerado={(t) => { setComentario(t); setConfirmada(false); }}
+            />
+            <Textarea id={`com-${response.id}`} rows={8} value={comentario} onChange={(e) => { setComentario(e.target.value); setConfirmada(false); }} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm">Nota da rubrica: <b>{notaAtual.toFixed(2).replace(".", ",")}</b> / 10</p>

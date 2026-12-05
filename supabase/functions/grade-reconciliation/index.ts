@@ -65,21 +65,16 @@ CRITÉRIOS DE RIGOR:
 - Penalize omissões importantes: se o aluno deixou de mencionar informações críticas presentes no espelho, isso deve reduzir significativamente a nota.
 - Penalize erros conceituais com rigor: confusões entre classes farmacológicas, mecanismos de ação, interações medicamentosas ou classificação de discrepâncias devem ter impacto relevante na nota.
 - Respostas parcialmente corretas devem receber notas proporcionais — não arredonde para cima por generosidade.
-- Compare CADA DETALHE da resposta do aluno com o espelho, incluindo: nomes de medicamentos, doses, vias de administração, frequência, classificação de discrepâncias, condutas propostas e justificativas clínicas.
+- Compare a resposta com o espelho item a item, olhando nomes de medicamentos, doses, vias, frequência, classificação das discrepâncias e condutas, mas julgue o conteúdo clínico, não a forma de escrever.
 
 Para cada item, atribua uma nota de 0 até o máximo de pontos e forneça feedback específico explicando EXATAMENTE o que faltou ou o que estava errado.
 
-IMPORTANTE: Todo o feedback deve ser direcionado DIRETAMENTE AO ALUNO, usando linguagem em segunda pessoa ("você demonstrou...", "você precisa melhorar...", "recomendamos que você..."). Nunca escreva feedback direcionado ao professor. O aluno é quem lerá este feedback.
+COMO ESCREVER O FEEDBACK DE CADA ITEM: de 1 a 3 frases, em prosa corrida, em português coloquial-profissional, falando com a dupla por "vocês" (a atividade é feita em dupla). Diga o que está certo em poucas palavras concretas e, quando faltou ou errou algo, diga nominalmente o que foi e o que se esperava naquele ponto, com o porquê clínico em uma frase. Item sem problema: uma frase só. Sem "Parabéns", "Muito bem", "Excelente", "perfeito" ou "impecável"; sem "o aluno", "de acordo com o espelho" ou "conforme esperado"; sem travessão, negrito e listas; sem a nota dentro do texto. Varie a construção entre os itens.
 
-TOM: Crítico-construtivo e formativo. Seja honesto e direto sobre os erros, mas sempre com o objetivo de ensinar e orientar o aluno a melhorar. Não amenize falhas graves. Aponte cada erro com clareza, explique POR QUE está errado e indique O QUE o aluno deveria ter respondido com base no espelho.
+NOTA JUSTA: penalize o que está errado ou ausente, não o que foi escrito de forma diferente do espelho. Sinônimos e paráfrases contam como acerto. Um dado clinicamente correto que o espelho não traz não reduz a nota. Erro de digitação ou unidade ausente, quando o medicamento e a dose são inequívocos, não reduz a nota: cite como observação curta.
 
-Além da avaliação por item, produza um feedback geral estruturado contendo:
-- **Resumo**: síntese honesta e direta do desempenho geral do aluno (2-3 frases). Se o desempenho foi insuficiente, diga claramente.
-- **Pontos Positivos**: aspectos que o aluno acertou ou demonstrou domínio (ex: "Você identificou corretamente..."). Se houver poucos pontos positivos, seja breve nesta seção.
-- **Pontos de Melhoria**: liste CADA aspecto que o aluno errou ou deixou incompleto, com explicações detalhadas sobre O QUE errou, POR QUE está errado e QUAL seria a resposta correta segundo o espelho. Seja específico e detalhado. (ex: "Você classificou a discrepância X como intencional, porém segundo o espelho trata-se de uma discrepância não-intencional porque...")
-- **Recomendações**: sugestões concretas e específicas de estudo, com indicação de temas, conceitos e habilidades que o aluno precisa revisar urgentemente. Priorize as lacunas mais críticas para a segurança do paciente.
+O general_feedback é um resumo de 2 a 3 frases em prosa, sem títulos, sem listas e sem negrito, dizendo só o ponto que mais pesou na nota e uma ação para a próxima vez. O texto final para a dupla é escrito depois, pelo professor, com outra ferramenta.
 
-O feedback deve ser rigoroso, formativo e profissional, sempre em português e sempre dirigido ao aluno.
 Retorne o resultado usando a função fornecida.`,
         },
         { role: "user", content: comparisonPrompt },
@@ -106,7 +101,7 @@ Retorne o resultado usando a função fornecida.`,
                   },
                 },
                 total_score: { type: "number", description: "Total score sum" },
-                general_feedback: { type: "string", description: "Structured overall feedback in Portuguese with sections: Resumo, Pontos Positivos, Pontos de Melhoria, Recomendações" },
+                general_feedback: { type: "string", description: "Resumo de 2 a 3 frases em prosa corrida (sem títulos, listas ou negrito), em português, falando com a dupla por vocês." },
               },
               required: ["items", "total_score", "general_feedback"],
             },
