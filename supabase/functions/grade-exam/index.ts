@@ -164,7 +164,7 @@ ${studentText}
 </resposta_do_aluno>
 
 Avalie a resposta do aluno e forneça:
-1. Uma nota de 0 a ${maxPoints} (pode usar decimais com uma casa, ex: 3.5), proporcional ao que a resposta cobre da referência
+1. Uma nota de 0 a ${maxPoints} (pode usar decimais com uma casa, ex: 3.5), proporcional ao que a resposta cobre da referência. Se houver critérios com porcentagem, avalie critério por critério (cada um vale a sua porcentagem de ${maxPoints} pontos, parcial se a resposta cobrir só parte) e some
 2. Uma justificativa breve (2-3 frases) dirigida ao aluno, dizendo o que acertou e o que faltou, sem copiar a resposta esperada na íntegra
 
 Responda APENAS no formato JSON:

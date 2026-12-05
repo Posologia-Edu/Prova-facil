@@ -94,6 +94,8 @@ interface BankQuestion {
   difficulty: string;
   tags: string[];
   content_json: any;
+  /** "draft" = questão gerada por IA ainda não aprovada; prova com rascunho não é publicada. */
+  reviewStatus?: string;
 }
 
 interface ExamQuestion {
@@ -104,6 +106,7 @@ interface ExamQuestion {
   points: number;
   section?: string | null;
   content_json?: any;
+  reviewStatus?: string;
 }
 
 interface ClassStudent {
@@ -299,7 +302,7 @@ export default function ExamEditorPage() {
   })();
   // Conferência ao vivo: o que impede publicar (questão sem gabarito, pontos que não somam o total...)
   const examCheck = useMemo(
-    () => checkExamForPublish(questions.map((q) => ({ title: q.title, type: q.type, points: q.points, content_json: q.content_json })), targetNumber),
+    () => checkExamForPublish(questions.map((q) => ({ title: q.title, type: q.type, points: q.points, content_json: q.content_json, reviewStatus: q.reviewStatus })), targetNumber),
     [questions, targetNumber]
   );
   const issuesByNumber = useMemo(() => {
@@ -412,13 +415,12 @@ export default function ExamEditorPage() {
 
       if (eqs && eqs.length > 0) {
         const qIds = eqs.map((eq) => eq.question_id);
-        const { data: qBank } = await supabase
-          .from("question_bank")
-          .select("id, type, content_json")
+        const { data: qBank } = await (supabase.from("question_bank") as any)
+          .select("id, type, content_json, review_status")
           .in("id", qIds);
 
         const qMap: Record<string, any> = {};
-        (qBank || []).forEach((q) => { qMap[q.id] = q; });
+        ((qBank as any[]) || []).forEach((q) => { qMap[q.id] = q; });
 
         setQuestions(
           eqs.map((eq) => {
@@ -432,6 +434,7 @@ export default function ExamEditorPage() {
               points: eq.points != null ? Number(eq.points) : 0.6,
               section: eq.section_name || null,
               content_json: cj,
+              reviewStatus: bq?.review_status,
             };
           })
         );
@@ -482,7 +485,7 @@ export default function ExamEditorPage() {
         data = await fetchAllRows((from, to) =>
           supabase
             .from("question_bank")
-            .select("id, type, content_json, difficulty, tags")
+            .select("id, type, content_json, difficulty, tags, review_status")
             .eq("user_id", user.user!.id)
             .is("deleted_at", null)
             .order("created_at", { ascending: false })
@@ -503,6 +506,7 @@ export default function ExamEditorPage() {
             difficulty: q.difficulty,
             tags: q.tags || [],
             content_json: q.content_json,
+            reviewStatus: q.review_status,
           };
         })
       );
@@ -867,7 +871,7 @@ export default function ExamEditorPage() {
     if (error) { toast.error("Erro ao adicionar questões: " + friendlyDbError(error.message)); return; }
     const newQuestions: ExamQuestion[] = (data || []).map((eq) => {
       const bq = bankQuestions.find((b) => b.id === eq.question_id);
-      return { id: eq.id, questionId: eq.question_id, title: bq?.title || "Questão", type: bq?.type || "multiple_choice", points: Number(eq.points) || 0.6, content_json: bq?.content_json };
+      return { id: eq.id, questionId: eq.question_id, title: bq?.title || "Questão", type: bq?.type || "multiple_choice", points: Number(eq.points) || 0.6, content_json: bq?.content_json, reviewStatus: bq?.reviewStatus };
     });
     setQuestions((prev) => [...prev, ...newQuestions]);
     setSelectedBankIds(new Set());
@@ -953,9 +957,9 @@ export default function ExamEditorPage() {
       toast.error("As questões ficaram no banco, mas " + lockedMessage.charAt(0).toLowerCase() + lockedMessage.slice(1));
       return;
     }
-    const { data: rows, error: readErr } = await supabase.from("question_bank").select("id, type, content_json, difficulty, tags").in("id", ids);
+    const { data: rows, error: readErr } = await (supabase.from("question_bank") as any).select("id, type, content_json, difficulty, tags, review_status").in("id", ids);
     if (readErr || !rows) { toast.error("As questões foram salvas no banco, mas não foi possível ler para a prova."); return; }
-    const byId = new Map(rows.map((r) => [r.id, r]));
+    const byId = new Map<string, any>((rows as any[]).map((r) => [r.id, r]));
     let added = 0;
     let failed = 0;
     let pos = questions.length;
@@ -968,11 +972,21 @@ export default function ExamEditorPage() {
       pos++;
       added++;
       const title = cj?.question_text || cj?.title || "Questão";
-      setQuestions((prev) => [...prev, { id: eqData.id, questionId: id, title, type: r.type, points: 0.6, content_json: cj }]);
-      setBankQuestions((prev) => [{ id, type: r.type, title, difficulty: r.difficulty, tags: r.tags || [], content_json: cj }, ...prev]);
+      const status = (r as any).review_status as string | undefined;
+      setQuestions((prev) => [...prev, { id: eqData.id, questionId: id, title, type: r.type, points: 0.6, content_json: cj, reviewStatus: status }]);
+      setBankQuestions((prev) => [{ id, type: r.type, title, difficulty: r.difficulty, tags: r.tags || [], content_json: cj, reviewStatus: status }, ...prev]);
     }
     if (failed > 0) toast.warning(`${added} questão(ões) adicionada(s) à prova; ${failed} ficaram só no banco.`);
     else toast.success(`${added} questão(ões) gerada(s) e adicionada(s). Confira o total de pontos.`);
+  };
+
+  // Aprova uma questão em rascunho (revisada pelo professor): só então a prova pode ser publicada com ela
+  const approveQuestion = async (q: ExamQuestion) => {
+    const { error } = await supabase.from("question_bank").update({ review_status: "approved" } as any).eq("id", q.questionId);
+    if (error) { toast.error("Não foi possível aprovar a questão: " + error.message); return; }
+    setQuestions((prev) => prev.map((x) => (x.questionId === q.questionId ? { ...x, reviewStatus: "approved" } : x)));
+    setBankQuestions((prev) => prev.map((x) => (x.id === q.questionId ? { ...x, reviewStatus: "approved" } : x)));
+    toast.success("Questão aprovada.");
   };
 
   const removeQuestion = async (id: string) => {
@@ -1295,6 +1309,11 @@ export default function ExamEditorPage() {
                                   <DropdownMenuItem onClick={() => toggleShownKey(q.id)}>
                                     <MessageSquareQuote className="h-3.5 w-3.5 mr-2" /> {shownKeys.has(q.id) ? "Ocultar resposta correta" : "Ver resposta correta"}
                                   </DropdownMenuItem>
+                                  {q.reviewStatus === "draft" && (
+                                    <DropdownMenuItem onClick={() => approveQuestion(q)}>
+                                      <CheckCircle2 className="h-3.5 w-3.5 mr-2" /> Aprovar questão
+                                    </DropdownMenuItem>
+                                  )}
                                   <DropdownMenuItem disabled={locked} onClick={() => removeQuestion(q.id)} className="text-destructive focus:text-destructive">
                                     <Trash2 className="h-3.5 w-3.5 mr-2" /> Remover da prova
                                   </DropdownMenuItem>
@@ -1828,6 +1847,7 @@ export default function ExamEditorPage() {
                       <div className="flex items-center gap-2 mb-2">
                         {typeIcons[q.type]}
                         <Badge variant="outline" className="text-[10px]">{typeLabels[q.type] || q.type}</Badge>
+                        {q.reviewStatus === "draft" && <StatusBadge tone="warn">Rascunho</StatusBadge>}
                         {isSelected && <CheckCircle2 className="h-4 w-4 text-success ml-auto" />}
                       </div>
                       <p className="text-xs leading-relaxed line-clamp-5">{q.title}</p>

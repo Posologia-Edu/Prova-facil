@@ -43,8 +43,9 @@ export default function PublishExamDialog({ open, onOpenChange, examId, examTitl
     if (error) return ["Não foi possível ler as questões da prova."];
     const bank: Record<string, any> = {};
     for (const batch of chunk((eqs || []).map((e) => e.question_id), 100)) {
-      const { data } = await supabase.from("question_bank").select("id, type, content_json").in("id", batch);
-      (data || []).forEach((q) => { bank[q.id] = q; });
+      // review_status ainda não está nos tipos gerados do cliente: o cast é só para a leitura
+      const { data } = await (supabase.from("question_bank") as any).select("id, type, content_json, review_status").in("id", batch);
+      ((data as any[]) || []).forEach((q) => { bank[q.id] = q; });
     }
     const { data: ex } = await supabase.from("exams").select("total_points").eq("id", id).single();
     const target = (ex as any)?.total_points != null ? Number((ex as any).total_points) : null;
@@ -52,7 +53,7 @@ export default function PublishExamDialog({ open, onOpenChange, examId, examTitl
       (eqs || []).map((e) => {
         const q = bank[e.question_id];
         const cj = q?.content_json as any;
-        return { title: cj?.question_text || cj?.title || "Questão", type: q?.type || "multiple_choice", points: Number(e.points), content_json: cj };
+        return { title: cj?.question_text || cj?.title || "Questão", type: q?.type || "multiple_choice", points: Number(e.points), content_json: cj, reviewStatus: (q as any)?.review_status };
       }),
       target
     );

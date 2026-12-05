@@ -145,6 +145,8 @@ export interface ExamQuestionForCheck {
   type: string;
   points: number;
   content_json: any;
+  /** "draft" = ainda não revisada pelo professor (questão gerada por IA); só "approved" (ou ausente) pode ser publicada. */
+  reviewStatus?: string;
 }
 
 export interface ExamCheckResult {
@@ -167,6 +169,9 @@ export function checkExamForPublish(questions: ExamQuestionForCheck[], targetTot
 
   questions.forEach((q, idx) => {
     const issues = validateQuestion(q.type, q.content_json);
+    if (q.reviewStatus === "draft") {
+      issues.push(issue("draft", "error", "Esta questão ainda é um rascunho: revise e aprove no banco de questões."));
+    }
     if (q.type !== "case_stem") {
       answerableCount++;
       totalPoints += Number(q.points) || 0;

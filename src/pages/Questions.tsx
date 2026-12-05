@@ -102,6 +102,11 @@ interface Question {
   images?: string[];
   parentId?: string | null;
   parentTitle?: string | null;
+  /** "draft" = gerada por IA e ainda não aprovada pelo professor. */
+  reviewStatus?: string;
+  /** Resultado da geração e da auditoria (só o professor vê; não faz parte do que o aluno recebe). */
+  generationMeta?: any;
+  rubric?: { criterion: string; weight: number; descriptor: string }[];
 }
 
 const typeIcons: Record<string, React.ReactNode> = {
@@ -147,7 +152,43 @@ const difficultyColors: Record<string, string> = {
 
 // No more mock data — questions are loaded from the database
 
-function QuestionDetailContent({ question }: { question: Question }) {
+/** O que a geração e a auditoria por IA encontraram: só para o professor. */
+function GenerationInfo({ meta }: { meta: any }) {
+  if (!meta || typeof meta !== "object") return null;
+  const audit = meta.audit as { key_check?: string; flaws?: { code: string; note: string }[]; repaired?: boolean; needs_review?: boolean } | null;
+  const notes = meta.distractor_notes && typeof meta.distractor_notes === "object" ? Object.entries(meta.distractor_notes as Record<string, string>) : [];
+  const dup = meta.duplicate_of as { text?: string } | null;
+  if (!audit && notes.length === 0 && !dup) return null;
+  return (
+    <div className="space-y-2 rounded-lg border border-dashed p-3 text-sm">
+      <Label className="text-xs text-muted-foreground uppercase tracking-wider">Geração por IA (só você vê)</Label>
+      <div className="flex flex-wrap gap-1.5">
+        {audit?.key_check === "agree" && <StatusBadge tone="ok">Gabarito conferido por uma segunda IA</StatusBadge>}
+        {audit?.key_check === "disagree" && <StatusBadge tone="bad">A segunda IA chegou em outra resposta</StatusBadge>}
+        {audit?.repaired && <StatusBadge tone="info">Reescrita pela auditoria</StatusBadge>}
+        {audit?.needs_review && <StatusBadge tone="warn">Pedia revisão atenta</StatusBadge>}
+        {meta.edited_after_generation && <StatusBadge tone="neutral">Editada por você</StatusBadge>}
+        {!audit && <StatusBadge tone="warn">Sem auditoria</StatusBadge>}
+      </div>
+      {audit?.flaws && audit.flaws.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+          {audit.flaws.map((f, i) => (<li key={i}>{f.note}</li>))}
+        </ul>
+      )}
+      {dup?.text && <p className="text-xs text-warning-ink">Parecida com uma questão existente: “{dup.text}”</p>}
+      {notes.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer select-none font-medium">Erro típico que cada alternativa errada representa</summary>
+          <ul className="mt-1 space-y-0.5">
+            {notes.map(([key, note]) => (<li key={key}><span className="font-mono">{key})</span> {note}</li>))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function QuestionDetailContent({ question, onApprove }: { question: Question; onApprove?: (id: string) => void }) {
   const letterLabels = ["A", "B", "C", "D", "E", "F", "G", "H"];
 
   return (
@@ -165,7 +206,17 @@ function QuestionDetailContent({ question }: { question: Question }) {
         {question.tags.map((tag) => (
           <Badge key={tag} variant="outline" className="text-xs">{tag}</Badge>
         ))}
+        {question.reviewStatus === "draft" && <StatusBadge tone="warn">Rascunho</StatusBadge>}
       </div>
+
+      {question.reviewStatus === "draft" && onApprove && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning-ink">
+          <span>Questão gerada por IA, ainda não aprovada. Leia o enunciado e o gabarito; uma prova com rascunho não pode ser publicada.</span>
+          <Button size="sm" onClick={() => onApprove(question.id)}>
+            <CheckCircle2 className="h-4 w-4 mr-1.5" />Aprovar questão
+          </Button>
+        </div>
+      )}
 
       <Separator />
 
@@ -309,6 +360,22 @@ function QuestionDetailContent({ question }: { question: Question }) {
         </div>
       )}
 
+      {question.rubric && question.rubric.length > 0 && (
+        <div>
+          <Label className="text-xs text-muted-foreground uppercase tracking-wider">Rubrica por critério</Label>
+          <ul className="mt-1.5 space-y-1 rounded-lg border bg-muted/30 p-3 text-sm">
+            {question.rubric.map((r, i) => (
+              <li key={i}>
+                <span className="font-mono text-xs text-muted-foreground">{r.weight}%</span> <strong>{r.criterion}</strong>
+                {r.descriptor ? <span className="text-muted-foreground"> — {r.descriptor}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <GenerationInfo meta={question.generationMeta} />
+
       {/* Footer info */}
       <Separator />
       <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -324,6 +391,10 @@ export default function QuestionsPage() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [difficultyFilter, setDifficultyFilter] = useState("all");
+  // Rascunho (gerada por IA, ainda não revisada) x aprovada
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [approveAllOpen, setApproveAllOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -616,11 +687,11 @@ export default function QuestionsPage() {
 
     if (editingId) {
       // Mantém os demais campos do conteúdo e substitui tudo o que pertence à resposta da questão
-      const { data: existing } = await supabase
-        .from("question_bank")
-        .select("content_json")
+      const { data: existingRow } = await (supabase.from("question_bank") as any)
+        .select("content_json, review_status, generation_meta")
         .eq("id", editingId)
         .single();
+      const existing = existingRow as { content_json?: any; review_status?: string; generation_meta?: any } | null;
       const baseCj: any = { ...((existing?.content_json as any) || {}) };
       for (const k of ["alternatives", "options", "correct_answer", "expected_answer", "column_a", "column_b", "correct_matches", "explanation"]) delete baseCj[k];
       const contentJson: any = {
@@ -661,6 +732,8 @@ export default function QuestionsPage() {
           embed_url: newEmbed || null,
           content_json: contentJson,
           parent_id: parentId,
+          review_status: (existing as any)?.review_status ?? "approved",
+          generation_meta: (existing as any)?.generation_meta ?? null,
         } as any).select("id").single();
         if (insErr || !created) {
           setSaving(false);
@@ -768,7 +841,7 @@ export default function QuestionsPage() {
       rows = await fetchAllRows<any>((from, to) =>
         supabase
           .from("question_bank")
-          .select("id, type, content_json, difficulty, tags, bloom_level, created_at, embed_url, parent_id")
+          .select("id, type, content_json, difficulty, tags, bloom_level, created_at, embed_url, parent_id, review_status, generation_meta")
           .eq("user_id", userData.user.id)
           .is("deleted_at", null)
           .order("created_at", { ascending: false })
@@ -818,6 +891,9 @@ export default function QuestionsPage() {
           images: cj?.images || undefined,
           parentId: q.parent_id || null,
           parentTitle: q.parent_id ? titleById.get(q.parent_id) || null : null,
+          reviewStatus: q.review_status || "approved",
+          generationMeta: q.generation_meta || undefined,
+          rubric: Array.isArray(cj?.rubric) ? cj.rubric : undefined,
         };
       })
     );
@@ -853,7 +929,8 @@ export default function QuestionsPage() {
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) return;
     // Fetch original content_json
-    const { data: orig } = await supabase.from("question_bank").select("content_json, type, difficulty, tags, bloom_level, parent_id, embed_url").eq("id", q.id).single();
+    const { data: origRow } = await (supabase.from("question_bank") as any).select("content_json, type, difficulty, tags, bloom_level, parent_id, embed_url, review_status, generation_meta").eq("id", q.id).single();
+    const orig = origRow as any;
     if (!orig) { toast.error("Não foi possível ler a questão original."); return; }
     // A cópia leva "(cópia)" no início do enunciado para não se confundir com a original
     const cj: any = { ...((orig.content_json as any) || {}) };
@@ -868,6 +945,8 @@ export default function QuestionsPage() {
       content_json: cj,
       parent_id: (orig as any).parent_id ?? null,
       embed_url: (orig as any).embed_url ?? null,
+      review_status: (orig as any).review_status ?? "approved",
+      generation_meta: (orig as any).generation_meta ?? null,
     } as any);
     if (error) {
       toast.error("Não foi possível duplicar a questão.");
@@ -875,6 +954,29 @@ export default function QuestionsPage() {
     }
     toast.success("Questão duplicada.");
     loadQuestions();
+  };
+
+  // Aprova questões em rascunho depois da revisão do professor
+  const approveQuestions = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setApproving(true);
+    let failed = 0;
+    const done: string[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      const { error } = await supabase.from("question_bank").update({ review_status: "approved" } as any).in("id", batch);
+      if (error) failed += batch.length;
+      else done.push(...batch);
+    }
+    setApproving(false);
+    setApproveAllOpen(false);
+    if (done.length > 0) {
+      const set = new Set(done);
+      setQuestions((prev) => prev.map((q) => (set.has(q.id) ? { ...q, reviewStatus: "approved" } : q)));
+      setSelectedQuestion((cur) => (cur && set.has(cur.id) ? { ...cur, reviewStatus: "approved" } : cur));
+    }
+    if (failed > 0) toast.error(`${failed} questão(ões) não puderam ser aprovadas. Tente de novo.`);
+    else toast.success(done.length === 1 ? "Questão aprovada." : `${done.length} questões aprovadas.`);
   };
 
   const handleAISave = async () => {
@@ -888,8 +990,11 @@ export default function QuestionsPage() {
       q.tags.some((t) => t.toLowerCase().includes(search.toLowerCase()));
     const matchType = typeFilter === "all" || q.type === typeFilter;
     const matchDiff = difficultyFilter === "all" || q.difficulty === difficultyFilter;
-    return matchSearch && matchType && matchDiff;
+    const matchStatus = statusFilter === "all" || (q.reviewStatus || "approved") === statusFilter;
+    return matchSearch && matchType && matchDiff && matchStatus;
   });
+  const draftCount = questions.filter((q) => q.reviewStatus === "draft").length;
+  const filteredDrafts = filtered.filter((q) => q.reviewStatus === "draft");
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
@@ -1271,6 +1376,21 @@ export default function QuestionsPage() {
             <SelectItem value="hard">{t("questions_hard")}</SelectItem>
           </SelectContent>
         </Select>
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger className="w-[170px]" aria-label="Situação da questão">
+            <SelectValue placeholder="Situação" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Todas as situações</SelectItem>
+            <SelectItem value="draft">Rascunho{draftCount > 0 ? ` (${draftCount})` : ""}</SelectItem>
+            <SelectItem value="approved">Aprovadas</SelectItem>
+          </SelectContent>
+        </Select>
+        {filteredDrafts.length > 0 && (
+          <Button size="sm" variant="outline" onClick={() => setApproveAllOpen(true)}>
+            <CheckCircle2 className="h-4 w-4 mr-1.5" />Aprovar {filteredDrafts.length} {filteredDrafts.length === 1 ? "rascunho" : "rascunhos"}
+          </Button>
+        )}
         <span className="ml-auto text-xs text-muted-foreground">Ordenado por mais recentes</span>
       </div>
 
@@ -1307,6 +1427,7 @@ export default function QuestionsPage() {
                   </p>
                 )}
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {q.reviewStatus === "draft" && <StatusBadge tone="warn">Rascunho</StatusBadge>}
                   <StatusBadge tone={TYPE_TONE[q.type] || "neutral"}>{typeLabels[q.type]}</StatusBadge>
                   {q.type !== "case_stem" && (
                     <StatusBadge tone={DIFF_TONE[q.difficulty] || "neutral"}>{DIFF_LABEL[q.difficulty] || q.difficulty}</StatusBadge>
@@ -1336,6 +1457,12 @@ export default function QuestionsPage() {
                     <Eye className="h-4 w-4 mr-2" />
                     Ver Detalhes
                   </DropdownMenuItem>
+                  {q.reviewStatus === "draft" && (
+                    <DropdownMenuItem onClick={(e) => { e.stopPropagation(); approveQuestions([q.id]); }}>
+                      <CheckCircle2 className="h-4 w-4 mr-2" />
+                      Aprovar
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem onClick={(e) => { e.stopPropagation(); openEditQuestion(q); }}>
                     <Pencil className="h-4 w-4 mr-2" />
                     {t("questions_edit")}
@@ -1384,12 +1511,31 @@ export default function QuestionsPage() {
               Detalhes da questão
             </DialogTitle>
           </DialogHeader>
-          {selectedQuestion && <QuestionDetailContent question={selectedQuestion} />}
+          {selectedQuestion && <QuestionDetailContent question={selectedQuestion} onApprove={(id) => approveQuestions([id])} />}
         </DialogContent>
       </Dialog>
 
       {/* AI Generator Dialog */}
       <AIQuestionGenerator open={aiOpen} onOpenChange={setAiOpen} onSaveQuestions={handleAISave} />
+
+      {/* Aprovar rascunhos */}
+      <AlertDialog open={approveAllOpen} onOpenChange={setApproveAllOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Aprovar {filteredDrafts.length} {filteredDrafts.length === 1 ? "rascunho" : "rascunhos"}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Aprovar diz que você leu cada enunciado, alternativa e gabarito. Questões geradas por IA podem ter erro factual ou de redação,
+              então só aprove em lote o que você realmente revisou. Depois de aprovadas, elas podem entrar em provas publicadas.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={approving}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction disabled={approving} onClick={(e) => { e.preventDefault(); approveQuestions(filteredDrafts.map((q) => q.id)); }}>
+              {approving ? "Aprovando..." : "Aprovar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete Confirmation */}
       <AlertDialog open={!!deleteId} onOpenChange={(open) => !open && setDeleteId(null)}>

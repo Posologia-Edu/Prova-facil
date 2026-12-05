@@ -4,7 +4,7 @@
 export const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
 
 /** Chaves de content_json que nunca vão para o aluno enquanto a prova está aberta (gabarito, explicação, rubrica). */
-export const SECRET_KEY = /correct|answer|explanation|rationale|gabarito|rubric|grading|feedback|solution/i;
+export const SECRET_KEY = /correct|answer|explanation|rationale|gabarito|rubric|grading|feedback|solution|distractor|ai_meta|audit/i;
 
 export type Alt = { letter: string; text: string; image: string | null; correct: boolean };
 

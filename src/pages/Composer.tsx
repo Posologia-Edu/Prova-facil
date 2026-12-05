@@ -56,6 +56,8 @@ interface BankQuestion {
   contentJson?: Record<string, any>;
   /** Caso clínico (case_stem) a que a questão pertence. */
   parentId?: string | null;
+  /** "draft" = questão gerada por IA ainda não aprovada; a prova com rascunho não é publicada. */
+  reviewStatus?: string;
 }
 
 interface ExamQuestion {
@@ -143,7 +145,7 @@ export default function ComposerPage() {
       rows = await fetchAllRows<any>((from, to) =>
         supabase
           .from("question_bank")
-          .select("id, type, content_json, difficulty, tags, parent_id")
+          .select("id, type, content_json, difficulty, tags, parent_id, review_status")
           .eq("user_id", user.user.id)
           .is("deleted_at", null)
           .order("created_at", { ascending: false })
@@ -165,6 +167,7 @@ export default function ComposerPage() {
           tags: q.tags || [],
           contentJson: cj,
           parentId: q.parent_id || null,
+          reviewStatus: q.review_status,
         };
       })
     );
@@ -501,6 +504,11 @@ export default function ComposerPage() {
                       <StatusBadge tone={q.difficulty === "easy" ? "ok" : q.difficulty === "hard" ? "bad" : "warn"} className="shrink-0 px-1.5 py-0 text-[10px]">
                         {difficultyLabels[q.difficulty] || q.difficulty}
                       </StatusBadge>
+                      {q.reviewStatus === "draft" && (
+                        <StatusBadge tone="warn" className="shrink-0 px-1.5 py-0 text-[10px]" title="Questão gerada por IA ainda não aprovada: prova com rascunho não é publicada">
+                          Rascunho
+                        </StatusBadge>
+                      )}
                       {q.tags.slice(0, 3).map((t) => (
                         <StatusBadge key={t} className="max-w-[80px] truncate px-1.5 py-0 text-[10px]" title={t}>
                           {t}
