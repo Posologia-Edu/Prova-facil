@@ -4248,6 +4248,7 @@ export type Database = {
           case_id: string
           created_at: string
           current_phase_started_at: string | null
+          finished_at: string | null
           id: string
           is_paused: boolean
           judge_notes: string | null
@@ -4260,6 +4261,7 @@ export type Database = {
           case_id: string
           created_at?: string
           current_phase_started_at?: string | null
+          finished_at?: string | null
           id?: string
           is_paused?: boolean
           judge_notes?: string | null
@@ -4271,6 +4273,7 @@ export type Database = {
           case_id?: string
           created_at?: string
           current_phase_started_at?: string | null
+          finished_at?: string | null
           id?: string
           is_paused?: boolean
           judge_notes?: string | null
@@ -7211,11 +7214,9 @@ export type Database = {
           anamnesis_participant_id: string | null
           created_at: string
           id: string
-          paciente_reserva: boolean
           pair_index: number
           pair_position: string
           participant_role: string
-          reserva_case_index: number | null
           room_id: string
           status: string
           student_email: string | null
@@ -7226,11 +7227,9 @@ export type Database = {
           anamnesis_participant_id?: string | null
           created_at?: string
           id?: string
-          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
-          reserva_case_index?: number | null
           room_id: string
           status?: string
           student_email?: string | null
@@ -7240,11 +7239,9 @@ export type Database = {
           anamnesis_participant_id?: string | null
           created_at?: string
           id?: string
-          paciente_reserva?: boolean
           pair_index?: number
           pair_position?: string
           participant_role?: string
-          reserva_case_index?: number | null
           room_id?: string
           status?: string
           student_email?: string | null
@@ -7356,7 +7353,6 @@ export type Database = {
           created_at: string
           deleted_at: string | null
           description: string | null
-          fichas_reserva: NonNullable<Json>
           id: string
           is_archived: boolean
           schema_version: number
@@ -7373,7 +7369,6 @@ export type Database = {
           created_at?: string
           deleted_at?: string | null
           description?: string | null
-          fichas_reserva?: NonNullable<Json>
           id?: string
           is_archived?: boolean
           schema_version?: number
@@ -7389,7 +7384,6 @@ export type Database = {
           created_at?: string
           deleted_at?: string | null
           description?: string | null
-          fichas_reserva?: NonNullable<Json>
           id?: string
           is_archived?: boolean
           schema_version?: number
