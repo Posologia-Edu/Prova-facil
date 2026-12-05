@@ -2790,6 +2790,7 @@ export type Database = {
           max_score: number | null
           paused_seconds: number
           photo_url: string | null
+          photos_purged_at: string | null
           publication_id: string
           shuffle_map: Json | null
           started_at: string
@@ -2812,6 +2813,7 @@ export type Database = {
           max_score?: number | null
           paused_seconds?: number
           photo_url?: string | null
+          photos_purged_at?: string | null
           publication_id: string
           shuffle_map?: Json | null
           started_at?: string
@@ -2833,6 +2835,7 @@ export type Database = {
           max_score?: number | null
           paused_seconds?: number
           photo_url?: string | null
+          photos_purged_at?: string | null
           publication_id?: string
           shuffle_map?: Json | null
           started_at?: string
