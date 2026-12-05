@@ -5,6 +5,7 @@ import { PremiumGate } from "@/components/PremiumGate";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsListLine, TabsTriggerLine } from "@/components/ui/tabs";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -38,6 +39,8 @@ export default function ExamMonitoring() {
   const [accessCode, setAccessCode] = useState("");
   const [pubActive, setPubActive] = useState(true);
   const [pubEndAt, setPubEndAt] = useState<string | null>(null);
+  // O que o aluno vê na tela de resultado (liberado pelo professor)
+  const [release, setRelease] = useState({ release_grade: true, release_key: false, release_comments: false });
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [selectedAnswers, setSelectedAnswers] = useState<AnswerRow[]>([]);
   const [loadingAnswers, setLoadingAnswers] = useState(false);
@@ -89,6 +92,19 @@ export default function ExamMonitoring() {
     return () => { cancelled = true; };
   }, [selectedSecuritySession, securityData]);
 
+  const updateRelease = async (field: "release_grade" | "release_key" | "release_comments", value: boolean) => {
+    if (!publicationId) return;
+    const previous = release;
+    setRelease({ ...release, [field]: value });
+    const { error } = await supabase.from("exam_publications").update({ [field]: value } as any).eq("id", publicationId);
+    if (error) {
+      setRelease(previous);
+      toast.error("Não foi possível salvar a liberação do resultado.");
+      return;
+    }
+    toast.success(value ? "Liberado para os alunos." : "Oculto dos alunos.");
+  };
+
   const getFunctionHeaders = async () => {
     const { data } = await supabase.auth.getSession();
 
@@ -113,6 +129,11 @@ export default function ExamMonitoring() {
     setAccessCode(pub.access_code);
     setPubActive(!!pub.is_active && !(pub.end_at && new Date() > new Date(pub.end_at)));
     setPubEndAt(pub.end_at || null);
+    setRelease({
+      release_grade: (pub as any).release_grade !== false,
+      release_key: (pub as any).release_key === true,
+      release_comments: (pub as any).release_comments === true,
+    });
 
     const { data: sess } = await supabase
       .from("exam_sessions")
@@ -171,11 +192,11 @@ export default function ExamMonitoring() {
   useEffect(() => {
     if (!publicationId) return;
     const FUNCTION_URL = `https://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/student-exam-access`;
-    fetch(FUNCTION_URL, {
+    getFunctionHeaders().then((headers) => fetch(FUNCTION_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ action: "cleanup-expired", publicationId }),
-    }).then(r => r.json()).then(data => {
+    })).then(r => r.json()).then(data => {
       if (data.closedCount > 0) {
         toast.info(`${data.closedCount} prova(s) expirada(s) foram enviadas automaticamente.`);
       }
@@ -458,6 +479,28 @@ export default function ExamMonitoring() {
           <div className="mt-1 text-xs text-muted-foreground">{blocked > 0 ? "aguardando desbloqueio" : "nenhuma"}</div>
         </Card>
       </div>
+
+      <Card className="p-5">
+        <div className="label-mono">Resultado para os alunos</div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          O aluno só enxerga o que você liberar aqui. Enquanto o gabarito estiver fechado, ele vê apenas a nota (se liberada) e as próprias respostas.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          {([
+            ["release_grade", "Nota", "Nota total e porcentagem"],
+            ["release_key", "Gabarito e desempenho por questão", "Acertos, pontos de cada questão e espelho de resposta"],
+            ["release_comments", "Comentários", "Feedback da IA e do professor"],
+          ] as const).map(([field, label, hint]) => (
+            <div key={field} className="flex items-start justify-between gap-3 rounded-lg border p-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{label}</p>
+                <p className="text-xs text-muted-foreground">{hint}</p>
+              </div>
+              <Switch checked={release[field]} onCheckedChange={(v) => updateRelease(field, v)} aria-label={label} />
+            </div>
+          ))}
+        </div>
+      </Card>
 
       <Tabs value={activeTab} onValueChange={(v) => {
         setActiveTab(v);

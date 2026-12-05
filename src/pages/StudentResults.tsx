@@ -41,6 +41,9 @@ export default function StudentResults() {
     finished_at: string | null;
   } | null>(null);
   const [examTitle, setExamTitle] = useState("");
+  // O que o professor liberou para o aluno ver; o servidor já corta o resto da resposta
+  const [release, setRelease] = useState({ grade: true, key: false, comments: false });
+  const [totals, setTotals] = useState<{ earned: number; max: number } | null>(null);
   const [aiFeedback, setAiFeedback] = useState<any>(null);
   const [loadingFeedback, setLoadingFeedback] = useState(false);
 
@@ -68,6 +71,8 @@ export default function StudentResults() {
 
         setExamTitle(data.examTitle);
         setSession(data.session);
+        if (data.release) setRelease(data.release);
+        setTotals(data.totals || null);
         setAnswers(data.answers || []);
         setLoading(false);
       } catch {
@@ -85,8 +90,8 @@ export default function StudentResults() {
     );
   }
 
-  const totalEarned = answers.reduce((s, a) => s + (Number(a.teacher_score ?? a.ai_score ?? a.points_earned) || 0), 0);
-  const totalMax = answers.reduce((s, a) => s + (Number(a.max_points) || 0), 0);
+  const totalEarned = totals?.earned ?? 0;
+  const totalMax = totals?.max ?? 0;
   const percentage = totalMax > 0 ? (totalEarned / totalMax) * 100 : 0;
 
   const grade = totalMax > 0 ? totalEarned.toFixed(1).replace(".", ",") : "—";
@@ -124,7 +129,8 @@ export default function StudentResults() {
             <Button size="sm" variant="outline" onClick={() => navigate("/student/portfolio")}>
               <BookOpen className="h-4 w-4" /> Portfólio
             </Button>
-            <Button size="sm" disabled={loadingFeedback} onClick={async () => {
+            {/* o feedback por IA descreve erros e acertos: só depois que o professor libera os comentários */}
+            {release.comments && <Button size="sm" disabled={loadingFeedback} onClick={async () => {
               setLoadingFeedback(true);
               try {
                 const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ai-student-feedback`, {
@@ -142,17 +148,36 @@ export default function StudentResults() {
             }}>
               {loadingFeedback ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
               Feedback IA
-            </Button>
+            </Button>}
           </div>
         </div>
 
-        <Card className="p-8 text-center">
-          <div className="label-mono">Sua nota</div>
-          <p className={`mt-3 font-heading text-6xl font-medium tabular-nums ${totalMax > 0 ? gradeTone : ""}`}>
-            {grade}<span className="text-2xl text-muted-foreground">/{totalMax.toFixed(1).replace(".", ",")}</span>
+        {release.grade && totals ? (
+          <Card className="p-8 text-center">
+            <div className="label-mono">Sua nota</div>
+            <p className={`mt-3 font-heading text-6xl font-medium tabular-nums ${totalMax > 0 ? gradeTone : ""}`}>
+              {grade}<span className="text-2xl text-muted-foreground">/{totalMax.toFixed(1).replace(".", ",")}</span>
+            </p>
+            <p className="mt-2 font-mono text-sm text-muted-foreground">{percentage.toFixed(0)}%</p>
+          </Card>
+        ) : (
+          <Card className="p-8 text-center">
+            <div className="label-mono">Prova enviada</div>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Suas respostas foram recebidas. O professor ainda não liberou a nota; volte aqui mais tarde.
+            </p>
+          </Card>
+        )}
+
+        {release.grade && (!release.key || !release.comments) && (
+          <p className="text-center text-xs text-muted-foreground">
+            {!release.key && !release.comments
+              ? "O gabarito, o desempenho por questão e os comentários serão liberados pelo professor."
+              : !release.key
+              ? "O gabarito e o desempenho por questão serão liberados pelo professor."
+              : "Os comentários serão liberados pelo professor."}
           </p>
-          <p className="mt-2 font-mono text-sm text-muted-foreground">{percentage.toFixed(0)}%</p>
-        </Card>
+        )}
 
         {/* AI Feedback Card */}
         {aiFeedback && (
@@ -196,7 +221,7 @@ export default function StudentResults() {
                   {a.is_correct === false && <StatusBadge tone="bad"><XCircle className="h-3 w-3" />Incorreta</StatusBadge>}
                   {pending && <StatusBadge tone="warn">Em correção</StatusBadge>}
                 </div>
-                <span className="font-mono text-sm font-medium">{score}/{max}</span>
+                {release.key && <span className="font-mono text-sm font-medium">{score}/{max}</span>}
               </div>
               <div className="space-y-4 p-5">
                 <p className="text-sm leading-relaxed">{statement}</p>

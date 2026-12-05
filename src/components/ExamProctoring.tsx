@@ -25,6 +25,8 @@ interface ExamProctoringProps {
   studentName?: string;
   studentEmail?: string;
   onBlocked?: () => void;
+  /** Violações que o servidor já tinha contado quando a prova foi aberta (recarregar a página não zera). */
+  initialViolationCount?: number;
   children: React.ReactNode;
 }
 
@@ -34,49 +36,55 @@ export default function ExamProctoring({
   studentName = "",
   studentEmail = "",
   onBlocked,
+  initialViolationCount = 0,
   children,
 }: ExamProctoringProps) {
   const [consentGiven, setConsentGiven] = useState(false);
   const [showConsent, setShowConsent] = useState(true);
   const [blocked, setBlocked] = useState(false);
-  const [violationCount, setViolationCount] = useState(0);
+  const [violationCount, setViolationCount] = useState(initialViolationCount);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const photoIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const hasLogged = useRef(false);
+  const awayRef = useRef(false);
+  const graceUntilRef = useRef(0);
 
-  const hasAnyFeature = config.fullscreen || config.blockCopyPaste || config.requirePhoto || config.watermark;
+  const hasAnyFeature = config.fullscreen || config.blockCopyPaste || config.requirePhoto || config.periodicPhotos || config.watermark;
 
-  // Diagnostic log for debugging proctoring config
-  console.log("[ExamProctoring] Config received:", JSON.stringify(config));
-  console.log("[ExamProctoring] hasAnyFeature:", hasAnyFeature, "sessionId:", sessionId);
-  const logEvent = useCallback(async (eventType: string, eventData: Record<string, unknown> = {}) => {
+  const logEvent = useCallback(async (eventType: string, eventData: Record<string, unknown> = {}): Promise<{ blocked?: boolean; violationCount?: number } | null> => {
     try {
-      await fetch(FUNCTION_URL, {
+      const res = await fetch(FUNCTION_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "log-event", sessionId, eventType, eventData }),
       });
+      return await res.json();
     } catch {
-      // silently fail
+      return null;
     }
   }, [sessionId]);
 
-  const incrementViolation = useCallback((type: string) => {
+  // A contagem e o bloqueio são do servidor: o navegador só relata o evento e mostra o que o servidor devolve.
+  const incrementViolation = useCallback(async (type: string, label?: string) => {
     if (blocked) return;
 
-    setViolationCount(prev => {
-      const next = prev + 1;
-      if (config.maxViolations && next >= config.maxViolations) {
+    const result = await logEvent(type);
+    if (result && typeof result.violationCount === "number") {
+      setViolationCount(result.violationCount);
+      if (label) {
+        toast.warning(`Violação registrada: ${label} (${result.violationCount}/${config.maxViolations || "∞"})`);
+      }
+      if (result.blocked) {
         setBlocked(true);
         onBlocked?.();
-        logEvent("session_blocked", { reason: "max_violations_reached", count: next });
         toast.error("Prova bloqueada por excesso de violações.");
       }
-      return next;
-    });
-
-    logEvent(type);
+    } else {
+      // sem resposta do servidor (conexão): mostra a ocorrência, mas quem bloqueia é o servidor
+      setViolationCount(prev => prev + 1);
+      if (label) toast.warning(`Violação registrada: ${label}`);
+    }
   }, [blocked, config.maxViolations, logEvent, onBlocked]);
 
   // Capture photo from webcam
@@ -144,6 +152,8 @@ export default function ExamProctoring({
   const handleConsent = async () => {
     setConsentGiven(true);
     setShowConsent(false);
+    // nos primeiros segundos o navegador pede câmera e tela cheia e o foco oscila: não conta como saída
+    graceUntilRef.current = Date.now() + 8000;
 
     // Collect fingerprint
     await collectFingerprint();
@@ -173,34 +183,49 @@ export default function ExamProctoring({
     if (!consentGiven || blocked || !config.fullscreen) return;
     const handler = () => {
       if (!document.fullscreenElement) {
-        incrementViolation("fullscreen_exit");
-        toast.warning(`Violação registrada: saída de tela cheia (${violationCount + 1}/${config.maxViolations || "∞"})`);
+        incrementViolation("fullscreen_exit", "saída de tela cheia");
         document.documentElement.requestFullscreen().catch(() => {});
       }
     };
     document.addEventListener("fullscreenchange", handler);
     return () => document.removeEventListener("fullscreenchange", handler);
-  }, [blocked, consentGiven, config.fullscreen, incrementViolation, violationCount, config.maxViolations]);
+  }, [blocked, consentGiven, config.fullscreen, incrementViolation]);
 
-  // Tab switch detection
+  // Tab switch detection: UMA violação por saída (trocar de aba dispara visibilitychange e blur juntos)
   useEffect(() => {
     if (!consentGiven || blocked) return;
-    const handleVisibility = () => {
-      if (document.hidden) {
-        incrementViolation("focus_lost");
-        toast.warning(`Violação registrada: troca de aba (${violationCount + 1}/${config.maxViolations || "∞"})`);
-      }
+    const reportAway = () => {
+      if (awayRef.current) return;
+      if (Date.now() < graceUntilRef.current) return; // pedido de câmera e tela cheia tiram o foco por instantes
+      awayRef.current = true;
+      incrementViolation("focus_lost", "troca de aba ou janela");
     };
+    const handleVisibility = () => {
+      if (document.hidden) reportAway();
+      else if (document.hasFocus()) awayRef.current = false;
+    };
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
     const handleBlur = () => {
-      incrementViolation("focus_lost");
+      // dá um instante para o foco voltar (notificação do sistema, janela do navegador)
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (!document.hasFocus()) reportAway();
+      }, 1200);
+    };
+    const handleFocus = () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      if (!document.hidden) awayRef.current = false;
     };
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("blur", handleBlur);
+    window.addEventListener("focus", handleFocus);
     return () => {
+      if (blurTimer) clearTimeout(blurTimer);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("focus", handleFocus);
     };
-  }, [blocked, consentGiven, incrementViolation, violationCount, config.maxViolations]);
+  }, [blocked, consentGiven, incrementViolation]);
 
   // Copy/paste blocker
   useEffect(() => {
@@ -211,7 +236,8 @@ export default function ExamProctoring({
     };
     const blockKeyboard = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey) {
-        const blockedKeys = ["c", "v", "x", "a", "p", "s"];
+        // Ctrl+A não conta: selecionar texto não leva nada para fora; copiar (c/x) e colar (v) já estão aqui
+        const blockedKeys = ["c", "v", "x", "p", "s"];
         if (blockedKeys.includes(e.key.toLowerCase())) {
           e.preventDefault();
           incrementViolation("keyboard_shortcut_blocked");

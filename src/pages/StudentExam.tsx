@@ -23,6 +23,8 @@ interface Question {
   position: number;
   points: number;
   section_name: string;
+  /** Enunciado-base desta questão, definido pelo servidor (sobrevive ao embaralhamento). */
+  stem_id?: string | null;
 }
 
 interface Answer {
@@ -48,6 +50,12 @@ export default function StudentExam() {
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const autoSaveRef = useRef<NodeJS.Timeout | null>(null);
   const autoSubmittedRef = useRef(false);
+  // O prazo vem do servidor: o relógio da tela é calculado pela data final, não por contagem de ticks
+  const deadlineRef = useRef<number | null>(null);
+  const warnedRef = useRef(false);
+  const submitRetriesRef = useRef(0);
+  const submitRef = useRef<(auto?: boolean) => void>(() => {});
+  const [violationCount, setViolationCount] = useState(0);
   const [a11y, setA11y] = useA11ySettings();
   const lastSavedRef = useRef<string>("");
 
@@ -87,10 +95,16 @@ export default function StudentExam() {
       if (!res.ok) {
         toast.error(data.error || "Erro ao enviar prova.");
         setSubmitting(false);
+        // envio automático por tempo: tenta de novo (o servidor só fecha a sessão uma vez)
+        if (auto && submitRetriesRef.current < 5) {
+          submitRetriesRef.current += 1;
+          autoSubmittedRef.current = false;
+          setTimeout(() => submitRef.current(true), 4000);
+        }
         return;
       }
 
-      toast.success(auto ? "Tempo esgotado! Prova enviada automaticamente." : "Prova enviada com sucesso!");
+      toast.success(data.expired || auto ? "Tempo esgotado! Prova enviada automaticamente." : data.alreadySubmitted ? "Esta prova já tinha sido enviada." : "Prova enviada com sucesso!");
       
       // Generate submission hash (digital receipt)
       try {
@@ -107,8 +121,14 @@ export default function StudentExam() {
     } catch {
       toast.error("Erro ao enviar prova. Tente novamente.");
       setSubmitting(false);
+      if (auto && submitRetriesRef.current < 5) {
+        submitRetriesRef.current += 1;
+        autoSubmittedRef.current = false;
+        setTimeout(() => submitRef.current(true), 4000);
+      }
     }
   }, [submitting, sessionId, studentEmail, answers, navigate]);
+  submitRef.current = submitExam;
 
   useEffect(() => {
     const loadExam = async () => {
@@ -136,7 +156,9 @@ export default function StudentExam() {
         }
 
         setExamTitle(data.examTitle);
+        deadlineRef.current = Date.now() + Number(data.timeLeft) * 1000;
         setTimeLeft(data.timeLeft);
+        setViolationCount(Number(data.violationCount) || 0);
         setQuestions(data.questions);
         if (data.proctoringConfig) {
           setProctoringConfig(data.proctoringConfig);
@@ -174,24 +196,22 @@ export default function StudentExam() {
     if (timeLeft === null || timeLeft <= 0) return;
 
     timerRef.current = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev === null) return null;
-        const next = prev - 1;
-        if (next === 60) {
-          setShowTimeWarning(true);
-        }
-        if (next <= 0) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          setShowTimeWarning(false);
-          submitExam(true);
-          return 0;
-        }
-        return next;
-      });
+      if (deadlineRef.current == null) return;
+      const next = Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000));
+      setTimeLeft(next);
+      if (next <= 60 && next > 0 && !warnedRef.current) {
+        warnedRef.current = true;
+        setShowTimeWarning(true);
+      }
+      if (next <= 0) {
+        if (timerRef.current) clearInterval(timerRef.current);
+        setShowTimeWarning(false);
+        submitRef.current(true);
+      }
     }, 1000);
 
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
-  }, [timeLeft !== null, submitExam]);
+  }, [timeLeft !== null]);
 
   // Auto-save progress every 30 seconds
   useEffect(() => {
@@ -202,19 +222,28 @@ export default function StudentExam() {
       if (answersSnapshot === lastSavedRef.current || answersSnapshot === "{}") return;
 
       try {
-        await fetch(FUNCTION_URL, {
+        const res = await fetch(FUNCTION_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "save-progress", sessionId, email: studentEmail, answers }),
         });
-        lastSavedRef.current = answersSnapshot;
+        const data = await res.json().catch(() => ({}));
+        if (data.expired || data.status === "finished") {
+          // o servidor já fechou a prova (tempo esgotado ou envio feito em outra aba)
+          navigate(`/student/results/${sessionId}`);
+          return;
+        }
+        if (res.ok) {
+          lastSavedRef.current = answersSnapshot;
+          if (typeof data.timeLeft === "number") deadlineRef.current = Date.now() + data.timeLeft * 1000;
+        }
       } catch {
         // Silently fail - will retry on next interval
       }
     }, 30000);
 
     return () => { if (autoSaveRef.current) clearInterval(autoSaveRef.current); };
-  }, [sessionId, studentEmail, answers]);
+  }, [sessionId, studentEmail, answers, navigate]);
 
   // Save on page unload
   useEffect(() => {
@@ -252,6 +281,8 @@ export default function StudentExam() {
   const answerableQuestions: Question[] = [];
   const stemForQuestion: Record<string, Question | null> = {};
   {
+    const stemsById = new Map<string, Question>();
+    for (const q of questions) if (isCaseStemQuestion(q)) stemsById.set(q.id, q);
     let lastStem: Question | null = null;
     let lastStemSection: string | null = null;
     for (const q of questions) {
@@ -259,7 +290,10 @@ export default function StudentExam() {
         lastStem = q;
         lastStemSection = q.section_name;
       } else {
-        stemForQuestion[q.id] = lastStem && lastStemSection === q.section_name ? lastStem : null;
+        // o servidor diz qual é o enunciado-base de cada questão; sem essa informação, vale o último da seção
+        stemForQuestion[q.id] = q.stem_id !== undefined
+          ? (q.stem_id ? stemsById.get(q.stem_id) || null : null)
+          : (lastStem && lastStemSection === q.section_name ? lastStem : null);
         answerableQuestions.push(q);
       }
     }
@@ -329,6 +363,7 @@ export default function StudentExam() {
       sessionId={sessionId || ""}
       studentName={sessionStorage.getItem("student_name") || ""}
       studentEmail={studentEmail || ""}
+      initialViolationCount={violationCount}
     >
     <div className={`min-h-screen bg-sunken flex flex-col ${getA11yClasses(a11y)}`} style={getA11yStyle(a11y)}>
       {/* Top bar */}

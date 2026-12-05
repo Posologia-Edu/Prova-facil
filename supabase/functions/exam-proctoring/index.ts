@@ -66,51 +66,74 @@ Deno.serve(async (req) => {
       const { sessionId, eventType, eventData } = body;
       if (!sessionId || !eventType) return json({ error: "Missing sessionId or eventType" }, 400);
 
+      // O navegador só pode relatar estes eventos. Bloqueio e desbloqueio são decididos aqui no servidor.
+      const violationEvents = ["focus_lost", "fullscreen_exit", "copy_attempt", "paste_attempt", "cut_attempt", "contextmenu_attempt", "keyboard_shortcut_blocked", "printscreen_attempt"];
+      const allowedEvents = [...violationEvents, "session_started", "webcam_denied"];
+      if (!allowedEvents.includes(eventType)) return json({ success: true, ignored: true });
+
+      let safeData: Record<string, unknown> = {};
+      if (eventData && typeof eventData === "object" && !Array.isArray(eventData)) {
+        try {
+          if (JSON.stringify(eventData).length <= 4000) safeData = eventData;
+        } catch { /* ignora */ }
+      }
+
       const { data: session } = await supabase
         .from("exam_sessions")
-        .select("id, status, violation_count")
+        .select("id, status, violation_count, exam_publications(exams(proctoring_config))")
         .eq("id", sessionId)
         .maybeSingle();
 
       if (!session) return json({ error: "Sessão não encontrada." }, 404);
 
-      if (session.status === "blocked" && eventType !== "session_unblocked") {
-        return json({ success: true, ignored: true });
+      // Só sessão em andamento registra evento (bloqueada, enviada ou corrigida ignoram)
+      if (session.status !== "in_progress") {
+        return json({ success: true, ignored: true, blocked: session.status === "blocked", violationCount: session.violation_count || 0 });
       }
 
       await supabase.from("exam_audit_logs").insert({
         session_id: sessionId,
         event_type: eventType,
-        event_data: eventData || {},
+        event_data: safeData,
       });
 
-      const violationEvents = ["focus_lost", "fullscreen_exit", "copy_attempt", "paste_attempt", "cut_attempt", "contextmenu_attempt", "keyboard_shortcut_blocked", "printscreen_attempt"];
+      let violationCount = session.violation_count || 0;
+      let blocked = false;
+
       if (violationEvents.includes(eventType)) {
+        // soma atômica no banco (sem perder evento quando chegam vários juntos)
+        const { data: bumped } = await supabase.rpc("bump_exam_violation", { _session: sessionId });
+        if (typeof bumped === "number") violationCount = bumped;
+
+        const cfg = ((session as any).exam_publications?.exams?.proctoring_config || {}) as { maxViolations?: number };
+        const max = Number(cfg.maxViolations) || 0;
+        if (max > 0 && violationCount >= max) {
+          const { data: locked } = await supabase
+            .from("exam_sessions")
+            .update({ status: "blocked", blocked_at: new Date().toISOString() })
+            .eq("id", sessionId)
+            .eq("status", "in_progress")
+            .select("id");
+          if (locked && locked.length > 0) {
+            blocked = true;
+            await supabase.from("exam_audit_logs").insert({
+              session_id: sessionId,
+              event_type: "session_blocked",
+              event_data: { reason: "max_violations_reached", count: violationCount },
+            });
+          }
+        }
+      }
+
+      if (eventType === "session_started" && safeData.fingerprint) {
         await supabase
           .from("exam_sessions")
-          .update({ violation_count: (session.violation_count || 0) + 1 })
+          .update({ device_fingerprint: safeData.fingerprint })
           .eq("id", sessionId)
           .eq("status", "in_progress");
       }
 
-      if (eventType === "session_started" && eventData?.fingerprint) {
-        await supabase
-          .from("exam_sessions")
-          .update({ device_fingerprint: eventData.fingerprint })
-          .eq("id", sessionId)
-          .neq("status", "blocked");
-      }
-
-      if (eventType === "session_blocked") {
-        await supabase
-          .from("exam_sessions")
-          .update({ status: "blocked" })
-          .eq("id", sessionId)
-          .neq("status", "submitted")
-          .neq("status", "graded");
-      }
-
-      return json({ success: true });
+      return json({ success: true, blocked, violationCount });
     }
 
     if (action === "capture-photo") {
@@ -124,10 +147,17 @@ Deno.serve(async (req) => {
         .maybeSingle();
 
       if (!session) return json({ error: "Sessão não encontrada." }, 404);
-      if (session.status === "blocked") return json({ success: true, ignored: true });
+      if (session.status !== "in_progress") return json({ success: true, ignored: true });
 
+      // foto de 320x240 em JPEG tem poucas dezenas de KB; recusa o que passar muito disso
+      if (typeof photoBase64 !== "string" || photoBase64.length > 700_000) return json({ error: "Imagem inválida." }, 400);
       const base64Data = photoBase64.replace(/^data:image\/\w+;base64,/, "");
-      const binaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
+      let binaryData: Uint8Array;
+      try {
+        binaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
+      } catch {
+        return json({ error: "Imagem inválida." }, 400);
+      }
 
       const timestamp = Date.now();
       const filePath = `${sessionId}/${timestamp}.jpg`;
@@ -216,7 +246,7 @@ Deno.serve(async (req) => {
 
       const { data: session, error: sessionError } = await supabase
         .from("exam_sessions")
-        .select("id, publication_id")
+        .select("id, publication_id, status, blocked_at, paused_seconds")
         .eq("id", sessionId)
         .maybeSingle();
 
@@ -227,10 +257,26 @@ Deno.serve(async (req) => {
       const auth = await assertPublicationOwner(req, supabase, session.publication_id);
       if (auth.errorResponse) return auth.errorResponse;
 
-      await supabase
+      // Só se desbloqueia sessão bloqueada (não reabre prova enviada ou corrigida)
+      if (session.status !== "blocked") return json({ error: "Esta sessão não está bloqueada." }, 409);
+
+      // O tempo em que o aluno ficou bloqueado não conta no cronômetro dele
+      const blockedMs = session.blocked_at ? Math.max(0, Date.now() - new Date(session.blocked_at).getTime()) : 0;
+      const { error: unlockErr } = await supabase
         .from("exam_sessions")
-        .update({ status: "in_progress", finished_at: null, violation_count: 0 })
-        .eq("id", sessionId);
+        .update({
+          status: "in_progress",
+          finished_at: null,
+          violation_count: 0,
+          blocked_at: null,
+          paused_seconds: (Number(session.paused_seconds) || 0) + Math.round(blockedMs / 1000),
+        })
+        .eq("id", sessionId)
+        .eq("status", "blocked");
+      if (unlockErr) {
+        console.error("unlock error:", unlockErr);
+        return json({ error: "Não foi possível desbloquear." }, 500);
+      }
 
       await supabase.from("exam_audit_logs").insert({
         session_id: sessionId,

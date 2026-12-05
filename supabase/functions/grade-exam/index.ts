@@ -20,20 +20,25 @@ serve(async (req) => {
       });
     }
 
-    const userClient = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_ANON_KEY")!,
-      { global: { headers: { Authorization: authHeader } } }
-    );
-
     const token = authHeader.replace("Bearer ", "");
-    const { data: claimsData, error: claimsError } = await userClient.auth.getClaims(token);
-    if (claimsError || !claimsData?.claims) {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), {
-        status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    // Chamada interna: o envio da prova (student-exam-access) usa a chave de serviço, sem usuário logado.
+    const isInternal = token === Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+    let userId: string | undefined;
+    if (!isInternal) {
+      const userClient = createClient(
+        Deno.env.get("SUPABASE_URL")!,
+        Deno.env.get("SUPABASE_ANON_KEY")!,
+        { global: { headers: { Authorization: authHeader } } }
+      );
+      const { data: claimsData, error: claimsError } = await userClient.auth.getClaims(token);
+      if (claimsError || !claimsData?.claims) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      userId = claimsData.claims.sub as string;
     }
-    const userId = claimsData.claims.sub;
     // --- END AUTH CHECK ---
 
     const { sessionId } = await req.json();
@@ -46,20 +51,28 @@ serve(async (req) => {
     // Check teacher's subscription before AI grading
     const { data: session } = await supabase
       .from("exam_sessions")
-      .select("publication_id, exam_publications(user_id)")
+      .select("publication_id, status, exam_publications(user_id)")
       .eq("id", sessionId)
       .single();
 
     if (!session) throw new Error("Session not found");
     const teacherUserId = (session.exam_publications as any)?.user_id;
 
-    // --- OWNERSHIP CHECK: only the teacher who owns the exam can grade ---
-    if (teacherUserId !== userId) {
+    // --- OWNERSHIP CHECK: only the teacher who owns the exam can grade (a chamada interna age em nome do dono) ---
+    if (!isInternal && teacherUserId !== userId) {
       return new Response(JSON.stringify({ error: "Access denied" }), {
         status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+    if (isInternal) userId = teacherUserId;
     // --- END OWNERSHIP CHECK ---
+
+    // Prova ainda em andamento ou bloqueada: não se corrige (o aluno perderia a prova)
+    if (session.status !== "submitted" && session.status !== "graded") {
+      return new Response(JSON.stringify({ error: "A prova ainda não foi enviada pelo aluno." }), {
+        status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
     let teacherIsPremium = false;
     // Check invitation
@@ -161,7 +174,8 @@ Responda APENAS no formato JSON:
           const score = Math.min(Math.max(0, Number(parsed.score) || 0), maxPoints);
           const feedback = String(parsed.feedback || "Avaliação automática.");
 
-          await supabase
+          // só grava se a resposta continua pendente (o professor pode ter corrigido enquanto a IA trabalhava)
+          const { error: updErr } = await supabase
             .from("student_answers")
             .update({
               ai_score: score,
@@ -169,7 +183,9 @@ Responda APENAS no formato JSON:
               points_earned: score,
               grading_status: "ai_graded",
             })
-            .eq("id", answer.id);
+            .eq("id", answer.id)
+            .eq("grading_status", "pending");
+          if (updErr) console.error("Erro ao gravar a nota da IA:", answer.id, updErr);
         }
       } catch (aiErr) {
         console.error("Error grading answer:", answer.id, aiErr);
@@ -178,18 +194,21 @@ Responda APENAS no formato JSON:
 
     const { data: allAnswers } = await supabase
       .from("student_answers")
-      .select("points_earned, ai_score, teacher_score")
+      .select("points_earned, ai_score, teacher_score, grading_status, answer_text")
       .eq("session_id", sessionId);
 
     if (allAnswers) {
       const totalScore = allAnswers.reduce((sum: number, a: any) => {
         return sum + (Number(a.teacher_score ?? a.ai_score ?? a.points_earned) || 0);
       }, 0);
+      // "Corrigida" só quando não sobrou resposta escrita sem nota (falha da IA deixa a resposta pendente)
+      const stillPending = allAnswers.some((a: any) => a.grading_status === "pending" && String(a.answer_text || "").trim() !== "");
 
-      await supabase
+      const { error: sessUpdErr } = await supabase
         .from("exam_sessions")
-        .update({ total_score: totalScore, status: "graded" })
+        .update(stillPending ? { total_score: totalScore } : { total_score: totalScore, status: "graded" })
         .eq("id", sessionId);
+      if (sessUpdErr) console.error("Erro ao atualizar a sessão:", sessUpdErr);
     }
 
     return new Response(JSON.stringify({ success: true, graded: subjectiveAnswers.length }), {
