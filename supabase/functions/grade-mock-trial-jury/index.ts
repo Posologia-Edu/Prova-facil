@@ -51,6 +51,10 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Sem login do professor não passa, antes de qualquer consulta
+    const uid = await getUserId(req);
+    if (!uid) return unauthorized(corsHeaders);
+
     const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
     // Sessão + caso
@@ -65,8 +69,6 @@ Deno.serve(async (req) => {
     if (!caseRow) throw new Error("Caso não encontrado");
 
     // Só o professor dono do júri pode pedir a avaliação (o identificador da sessão é visível ao aluno)
-    const uid = await getUserId(req);
-    if (!uid) return unauthorized(corsHeaders);
     const { data: dono } = await sb.from("mock_trials").select("user_id").eq("id", caseRow.mock_trial_id).maybeSingle();
     if (!dono || dono.user_id !== uid) return forbidden(corsHeaders);
 
