@@ -30,7 +30,13 @@ interface Section {
   status: "pending" | "generating" | "ready" | "failed";
   order: number;
   error: string | null;
+  generating_since?: string | null;
 }
+
+// Mesmo prazo da função: "gerando" há mais que isto é tratado como travada
+const GENERATING_STALE_MS = 3 * 60 * 1000;
+const isStale = (s: Section) =>
+  s.status === "generating" && (!s.generating_since || Date.now() - new Date(s.generating_since).getTime() > GENERATING_STALE_MS);
 
 interface Props {
   caseId: string;
@@ -47,7 +53,15 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
     return null;
   }
 
+  const reload = async () => {
+    const { data: row } = await (supabase as any).from("mock_trial_cases").select("sections_json").eq("id", caseId).single();
+    if (row?.sections_json) onChange(row.sections_json as Section[]);
+  };
+
   const generateSection = async (sec: Section) => {
+    if (sec.key === "depoimentos_testemunhas" && sec.status === "ready" &&
+      !window.confirm("Regerar os depoimentos substitui as testemunhas técnicas deste processo, inclusive as que você editou na aba de testemunhas. Continuar?")) return;
+    if (sec.status === "ready" && !window.confirm(`Regerar "${sec.title}"? O texto atual desta seção será substituído (a edição manual se perde).`)) return;
     setBusy((b) => ({ ...b, [sec.key]: true }));
     // Optimistic UI
     onChange(sections.map((s) => (s.key === sec.key ? { ...s, status: "generating", error: null } : s)));
@@ -68,8 +82,9 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
       setExpanded((e) => ({ ...e, [sec.key]: true }));
       toast.success(`Seção "${sec.title}" gerada`);
     } catch (e: any) {
-      onChange(sections.map((s) => (s.key === sec.key ? { ...s, status: "failed", error: e.message } : s)));
       toast.error(e.message || "Erro ao gerar seção");
+      // O servidor grava o estado real (falhou, ou ainda gerando se foi clique duplo): mostra o que está no banco
+      await reload();
     } finally {
       setBusy((b) => ({ ...b, [sec.key]: false }));
     }
@@ -78,19 +93,25 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
   const saveEdit = async (sec: Section) => {
     const newContent = editing[sec.key];
     if (newContent == null) return;
-    const updated = sections.map((s) =>
-      s.key === sec.key ? { ...s, content: newContent, status: "ready" as const } : s,
+    // Parte do estado mais recente do banco, para não sobrescrever seções geradas enquanto o professor editava
+    const { data: fresh } = await (supabase as any).from("mock_trial_cases").select("sections_json").eq("id", caseId).single();
+    const base: Section[] = Array.isArray(fresh?.sections_json) ? fresh.sections_json : sections;
+    const updated = base.map((s) =>
+      s.key === sec.key ? { ...s, content: newContent, status: "ready" as const, error: null } : s,
     );
-    onChange(updated);
-    // Reassemble process_content
     const assembled = updated
       .filter((s) => s.status === "ready" && s.content && !TEACHER_ONLY_KEYS.includes(s.key))
-      .map((s) => `## ${s.title}\n\n${s.content}`)
-      .join("\n\n---\n\n");
-    await (supabase as any)
+      .map((s) => `## ${s.title}` + String.fromCharCode(10, 10) + `${s.content}`)
+      .join(String.fromCharCode(10, 10) + "---" + String.fromCharCode(10, 10));
+    const { error } = await (supabase as any)
       .from("mock_trial_cases")
       .update({ sections_json: updated, process_content: assembled })
       .eq("id", caseId);
+    if (error) {
+      toast.error("Não foi possível salvar a edição: " + error.message);
+      return;
+    }
+    onChange(updated);
     setEditing((e) => ({ ...e, [sec.key]: null }));
     toast.success("Seção atualizada");
   };
@@ -101,6 +122,13 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
         <Badge className="bg-success/15 text-success border-success/30">
           <CheckCircle2 className="h-3 w-3 mr-1" />
           Pronta
+        </Badge>
+      );
+    if (status === "stale")
+      return (
+        <Badge variant="destructive">
+          <AlertTriangle className="h-3 w-3 mr-1" />
+          Travada
         </Badge>
       );
     if (status === "generating")
@@ -120,6 +148,8 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
     return <Badge variant="outline">Pendente</Badge>;
   };
 
+  // Enquanto qualquer seção gera, as outras ficam travadas (duas gerações juntas se atropelam)
+  const anyGenerating = Object.values(busy).some(Boolean) || sections.some((s) => s.status === "generating" && !isStale(s));
   const readyCount = sections.filter((s) => s.status === "ready").length;
   const total = sections.length;
 
@@ -141,14 +171,16 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
         {sections.map((sec) => {
           const isOpen = expanded[sec.key];
           const isEditing = editing[sec.key] != null;
-          const isBusy = busy[sec.key] || sec.status === "generating";
+          const stale = isStale(sec);
+          const isBusy = busy[sec.key] || (sec.status === "generating" && !stale);
+          const blocked = isBusy || anyGenerating;
           return (
             <div key={sec.id || sec.key} className="border rounded-md bg-background p-3 space-y-2">
               <div className="flex items-start justify-between gap-2 flex-wrap">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="text-sm font-semibold">{sec.title}</p>
-                    <StatusBadge status={sec.status} />
+                    <StatusBadge status={stale ? "stale" : sec.status} />
                     {TEACHER_ONLY_KEYS.includes(sec.key) && (
                       <Badge variant="outline" className="text-[10px]">Só professor (oculta dos alunos)</Badge>
                     )}
@@ -156,6 +188,7 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
                   {sec.summary && (
                     <p className="text-xs text-muted-foreground mt-1 leading-snug">{sec.summary}</p>
                   )}
+                  {stale && <p className="text-[11px] text-destructive mt-1">A geração desta seção não terminou. Gere de novo.</p>}
                   {sec.error && <p className="text-[11px] text-destructive mt-1">{sec.error}</p>}
                 </div>
                 <div className="flex gap-1 flex-wrap">
@@ -163,7 +196,7 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
                     size="sm"
                     variant={sec.status === "ready" ? "outline" : "default"}
                     onClick={() => generateSection(sec)}
-                    disabled={isBusy}
+                    disabled={blocked}
                   >
                     {isBusy ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />
@@ -172,7 +205,7 @@ export function MockTrialSectionsBuilder({ caseId, sections, onChange }: Props) 
                     ) : (
                       <Sparkles className="h-3 w-3 mr-1" />
                     )}
-                    {sec.status === "ready" ? "Regerar" : "Gerar completo"}
+                    {sec.status === "ready" ? "Regerar" : stale || sec.status === "failed" ? "Gerar de novo" : "Gerar completo"}
                   </Button>
                   {sec.status === "ready" && (
                     <>

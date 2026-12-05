@@ -316,8 +316,17 @@ export default function MockTrialEditor() {
   };
 
   const deleteCase = async (caseId: string) => {
-    await supabase.from("mock_trial_cases").delete().eq("id", caseId);
+    const alvo: any = (cases as any[]).find((x: any) => x.id === caseId);
+    if (activeJobId) {
+      toast.error("Há uma geração em andamento neste júri. Espere terminar (ou cancele) antes de excluir um processo.");
+      return;
+    }
+    const nome = alvo?.title || alvo?.case_number || "este processo";
+    if (!window.confirm(`Excluir "${nome}"?\n\nIsso apaga também as seções, imagens, sessões, respostas, avaliações e distribuição de grupos deste processo. Não dá para desfazer.`)) return;
+    const { error } = await supabase.from("mock_trial_cases").delete().eq("id", caseId);
+    if (error) { toast.error("Não foi possível excluir: " + error.message); return; }
     refetchCases();
+    toast.success("Processo excluído");
   };
 
   // Volta o(s) processo(s) ao estado "não iniciado": fase, cronômetro e pausa. Opcionalmente apaga respostas e avaliações.
@@ -344,7 +353,15 @@ export default function MockTrialEditor() {
   };
 
   const saveCaseContent = async (caseId: string, content: string) => {
-    await supabase.from("mock_trial_cases").update({ process_content: content }).eq("id", caseId);
+    const alvo: any = (cases as any[]).find((x: any) => x.id === caseId);
+    const porPartes = Array.isArray(alvo?.sections_json) && alvo.sections_json.length > 0;
+    // Texto editado à mão e construção por partes não convivem: a próxima seção gerada remontaria o processo
+    // e apagaria a edição. Ao salvar o texto inteiro, a construção por partes é encerrada e o texto passa a valer.
+    if (porPartes && !window.confirm("Este processo foi montado por partes. Salvar o texto completo encerra a construção por partes (as seções deixam de existir) e mantém o texto como você editou. Continuar?")) return;
+    const { error } = await supabase.from("mock_trial_cases")
+      .update(porPartes ? { process_content: content, sections_json: [] } : { process_content: content })
+      .eq("id", caseId);
+    if (error) { toast.error("Não foi possível salvar o processo: " + error.message); return; }
     refetchCases();
     toast.success("Processo salvo");
   };
@@ -365,6 +382,31 @@ export default function MockTrialEditor() {
   // ---- Job-based generation (async, multi-step, validated) ----
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<any>(null);
+  // Última geração que falhou (ou foi cancelada/travou): fica visível com o motivo e o botão Retomar
+  const [failedJob, setFailedJob] = useState<any>(null);
+
+  const jobAction = async (action: "cancel" | "resume" | "expire", jobId: string) => {
+    const { data, error } = await supabase.functions.invoke("mock-trial-job", { body: { action, jobId } });
+    if (error || data?.error) throw new Error(data?.error || error?.message || "Erro");
+    return data;
+  };
+  const cancelJob = async () => {
+    if (!activeJobId) return;
+    if (!window.confirm("Cancelar a geração? O que já foi gerado fica salvo e você pode retomar depois.")) return;
+    try {
+      await jobAction("cancel", activeJobId);
+      toast.info("Geração cancelada");
+    } catch (e: any) { toast.error("Não foi possível cancelar: " + e.message); }
+  };
+  const resumeJob = async () => {
+    if (!failedJob) return;
+    try {
+      await jobAction("resume", failedJob.id);
+      setActiveJobId(failedJob.id);
+      setJobProgress({ ...failedJob, status: "generating_section", last_error: null, current_step: "Retomando" });
+      setFailedJob(null);
+    } catch (e: any) { toast.error("Não foi possível retomar: " + e.message); }
+  };
 
   // On mount / trial change: resume tracking any in-flight job for this trial
   useEffect(() => {
@@ -383,6 +425,16 @@ export default function MockTrialEditor() {
       if (job) {
         setActiveJobId(job.id);
         setJobProgress(job);
+      } else {
+        // sem geração rodando: mostra a última que falhou nas últimas 24 h, se nenhuma outra terminou depois
+        const { data: ult } = await (supabase as any)
+          .from("mock_trial_generation_jobs")
+          .select("*")
+          .eq("mock_trial_id", id)
+          .order("created_at", { ascending: false })
+          .limit(1);
+        const u = (ult || [])[0];
+        if (!cancelled && u?.status === "failed" && Date.now() - new Date(u.updated_at).getTime() < 24 * 3600 * 1000) setFailedJob(u);
       }
     })();
     return () => { cancelled = true; };
@@ -410,6 +462,7 @@ export default function MockTrialEditor() {
         refetchCases();
       } else if (data.status === "failed") {
         toast.error(data.last_error || "Falha na geração do processo");
+        setFailedJob(data);
         setActiveJobId(null);
         setRegeneratingCaseId(null);
         setAiGenerating(false);
@@ -431,6 +484,18 @@ export default function MockTrialEditor() {
       .subscribe();
     return () => { cancelled = true; supabase.removeChannel(ch); };
   }, [activeJobId, refetchCases]);
+
+  // Vigia: geração sem nenhum sinal há mais de 5 minutos é dada como travada (o servidor confere o prazo)
+  useEffect(() => {
+    if (!activeJobId) return;
+    const t = setInterval(async () => {
+      const ultimo = jobProgress?.updated_at ? new Date(jobProgress.updated_at).getTime() : Date.now();
+      if (Date.now() - ultimo < 5 * 60 * 1000) return;
+      try { await jobAction("expire", activeJobId); } catch { /* tenta no próximo ciclo */ }
+    }, 30_000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeJobId, jobProgress?.updated_at]);
 
   const generateWithAI = async () => {
     if (!aiObjectives.trim() && !aiPdfFile) {
@@ -883,6 +948,20 @@ export default function MockTrialEditor() {
             <p className="text-[11px] text-muted-foreground">
               A geração roda em segundo plano (até ~6 min). Você pode navegar por outras abas — o progresso continua.
             </p>
+            <Button size="sm" variant="outline" onClick={cancelJob}>Cancelar geração</Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {!activeJobId && failedJob && (
+        <Card className="border-destructive/40 bg-destructive/5">
+          <CardContent className="py-3 space-y-2">
+            <p className="text-sm font-medium flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-destructive" />A última geração de processo não terminou</p>
+            <p className="text-xs text-muted-foreground">{failedJob.last_error || "Falha na geração."} Etapa {failedJob.completed_steps ?? 0} de {failedJob.total_steps ?? "?"}: o que já foi gerado está salvo.</p>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={resumeJob}>Retomar de onde parou</Button>
+              <Button size="sm" variant="ghost" onClick={() => setFailedJob(null)}>Dispensar</Button>
+            </div>
           </CardContent>
         </Card>
       )}

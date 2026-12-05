@@ -913,6 +913,8 @@ async function persistGeneratedCase(
       process_content: payload.processContent,
       learning_objectives: job.learning_objectives,
       characters_json: payload.characters || [],
+      // o texto novo substitui o antigo por inteiro: as seções da construção por partes deixam de valer
+      sections_json: [],
       generation_status: "ready",
     }).eq("id", caseId);
 
@@ -1003,6 +1005,14 @@ async function updateJob(jobId: string, patch: Record<string, any>) {
   await sb.from("mock_trial_generation_jobs").update(patch).eq("id", jobId);
 }
 
+/** Marca o job como falho e, se era uma regeneração, devolve o processo ao estado "pronto" (o texto antigo continua valendo). */
+async function failJob(jobId: string, job: any, message: string, extra: Record<string, any> = {}) {
+  await updateJob(jobId, { status: "failed", last_error: message, finished_at: new Date().toISOString(), ...extra });
+  if (job?.mode === "regenerate" && job?.case_id) {
+    await sb.from("mock_trial_cases").update({ generation_status: "ready" }).eq("id", job.case_id);
+  }
+}
+
 function reinvokeSelf(jobId: string) {
   fetch(`${SUPABASE_URL}/functions/v1/mock-trial-worker`, {
     method: "POST",
@@ -1020,6 +1030,22 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
 
   const bp = job.blueprint_json;
   const sec = (job.sections_json || {}) as any;
+
+  // Cada passo tem 2 tentativas, cada uma numa invocação nova (o limite de tempo da função vale por invocação).
+  // Só depois da segunda falha o job é marcado como falho; os passos já feitos ficam salvos e podem ser retomados.
+  const attempts = (sec._attempts || {}) as Record<string, number>;
+  const retryOrFail = async (key: string, label: string, error: string): Promise<{ done: boolean; failed?: boolean }> => {
+    const n = (attempts[key] || 0) + 1;
+    if (n < 2) {
+      sec._attempts = { ...attempts, [key]: n };
+      await updateJob(jobId, { sections_json: sec, last_error: error, current_step: `${label}: nova tentativa` });
+      return { done: false };
+    }
+    await failJob(jobId, job, label === "" ? error : `${label}: ${error}`);
+    return { done: true, failed: true };
+  };
+  // Texto vazio ou cortado no final: tenta de novo uma vez antes de aceitar com aviso
+  const badText = (key: string, issues: string[]) => (attempts[key] || 0) < 1 && issues.some((i) => /truncado|vazio/.test(i));
 
   // --- Step 1: Blueprint ---
   if (!bp) {
@@ -1094,12 +1120,10 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
   if (!sec.relato) {
     await updateJob(jobId, { status: "generating_section", current_step: "Gerando: Relato dos Fatos" });
     const r = await genRelato(bp);
-    if (!r.ok) {
-      await updateJob(jobId, { status: "failed", last_error: r.error, finished_at: new Date().toISOString() });
-      return { done: true, failed: true };
-    }
+    if (!r.ok) return retryOrFail("relato", "Relato dos Fatos", r.error);
     const issues: string[] = [];
     validateText("Relato", r.data.content, 250, issues);
+    if (badText("relato", issues)) return retryOrFail("relato", "Relato dos Fatos", "texto vazio ou cortado");
     sec.relato = r.data.content;
     const completed = (job.completed_steps || 0) + 1;
     await updateJob(jobId, {
@@ -1115,12 +1139,10 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
   if (!sec.fundamentacao) {
     await updateJob(jobId, { current_step: "Gerando: Fundamentação Jurídica" });
     const r = await genFundamentacao(bp);
-    if (!r.ok) {
-      await updateJob(jobId, { status: "failed", last_error: r.error, finished_at: new Date().toISOString() });
-      return { done: true, failed: true };
-    }
+    if (!r.ok) return retryOrFail("fundamentacao", "Fundamentação Jurídica", r.error);
     const issues: string[] = [];
     validateText("Fundamentação", r.data.content, 250, issues);
+    if (badText("fundamentacao", issues)) return retryOrFail("fundamentacao", "Fundamentação Jurídica", "texto vazio ou cortado");
     sec.fundamentacao = r.data.content;
     const completed = (job.completed_steps || 0) + 1;
     await updateJob(jobId, {
@@ -1136,12 +1158,10 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
   if (!sec.denuncia) {
     await updateJob(jobId, { current_step: "Gerando: Denúncia" });
     const r = await genDenuncia(bp);
-    if (!r.ok) {
-      await updateJob(jobId, { status: "failed", last_error: r.error, finished_at: new Date().toISOString() });
-      return { done: true, failed: true };
-    }
+    if (!r.ok) return retryOrFail("denuncia", "Denúncia", r.error);
     const issues: string[] = [];
     validateText("Denúncia", r.data.content, 250, issues);
+    if (badText("denuncia", issues)) return retryOrFail("denuncia", "Denúncia", "texto vazio ou cortado");
     sec.denuncia = r.data.content;
     const completed = (job.completed_steps || 0) + 1;
     await updateJob(jobId, {
@@ -1157,10 +1177,7 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
   if (!sec.lista_provas) {
     await updateJob(jobId, { current_step: "Gerando: Lista de Provas" });
     const r = await genListaProvas(bp);
-    if (!r.ok) {
-      await updateJob(jobId, { status: "failed", last_error: r.error, finished_at: new Date().toISOString() });
-      return { done: true, failed: true };
-    }
+    if (!r.ok) return retryOrFail("lista_provas", "Lista de Provas", r.error);
     sec.lista_provas = r.data.content;
     const completed = (job.completed_steps || 0) + 1;
     await updateJob(jobId, {
@@ -1183,19 +1200,13 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
       current_step: `Gerando Anexo ${nextIdx + 1} de ${planned.length}: ${annex.title}`,
       status: "generating_annex",
     });
+    const annexKey = `anexo_${nextIdx}`;
     const r = await genAnnex(bp, annex, nextIdx, planned);
-    if (!r.ok) {
-      const r2 = await genAnnex(bp, annex, nextIdx, planned);
-      if (!r2.ok) {
-        await updateJob(jobId, { status: "failed", last_error: `Anexo ${nextIdx + 1}: ${r2.error}`, finished_at: new Date().toISOString() });
-        return { done: true, failed: true };
-      }
-      sec.annexes[nextIdx] = r2.data.content;
-    } else {
-      sec.annexes[nextIdx] = r.data.content;
-    }
+    if (!r.ok) return retryOrFail(annexKey, `Anexo ${nextIdx + 1}`, r.error);
     const issues: string[] = [];
-    validateText(`Anexo ${nextIdx + 1}`, sec.annexes[nextIdx], 350, issues);
+    validateText(`Anexo ${nextIdx + 1}`, r.data.content, 350, issues);
+    if (badText(annexKey, issues)) return retryOrFail(annexKey, `Anexo ${nextIdx + 1}`, "texto vazio ou cortado");
+    sec.annexes[nextIdx] = r.data.content;
     const completed = (job.completed_steps || 0) + 1;
     await updateJob(jobId, {
       sections_json: sec,
@@ -1210,10 +1221,7 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
   if (!sec.characters) {
     await updateJob(jobId, { current_step: "Gerando testemunhas técnicas" });
     const r = await genCharacters(bp);
-    if (!r.ok) {
-      await updateJob(jobId, { status: "failed", last_error: r.error, finished_at: new Date().toISOString() });
-      return { done: true, failed: true };
-    }
+    if (!r.ok) return retryOrFail("characters", "Testemunhas técnicas", r.error);
     sec.characters = r.data.characters;
     const completed = (job.completed_steps || 0) + 1;
     await updateJob(jobId, {
@@ -1235,12 +1243,7 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
   });
 
   if (!persisted.ok) {
-    await updateJob(jobId, {
-      status: "failed",
-      last_error: persisted.error,
-      current_step: "Falha ao salvar processo",
-      finished_at: new Date().toISOString(),
-    });
+    await failJob(jobId, job, persisted.error, { current_step: "Falha ao salvar processo" });
     return { done: true, failed: true };
   }
 
@@ -1249,8 +1252,10 @@ async function runOneStep(jobId: string): Promise<{ done: boolean; failed?: bool
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
+  let currentJobId: string | null = null;
   try {
     const { jobId } = await req.json();
+    currentJobId = jobId || null;
     if (!jobId) {
       return new Response(JSON.stringify({ error: "jobId required" }), {
         status: 400,
@@ -1273,6 +1278,13 @@ Deno.serve(async (req) => {
     });
   } catch (e) {
     console.error("mock-trial-worker error:", e);
+    // Erro inesperado no passo: marca o job como falho em vez de deixá-lo "em andamento" para sempre
+    if (currentJobId) {
+      try {
+        const j = await loadJob(currentJobId);
+        if (j.status !== "completed" && j.status !== "failed") await failJob(currentJobId, j, (e as Error).message);
+      } catch { /* sem o que fazer */ }
+    }
     return new Response(JSON.stringify({ error: (e as Error).message }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },

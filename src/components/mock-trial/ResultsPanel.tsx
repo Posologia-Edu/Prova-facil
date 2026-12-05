@@ -97,9 +97,9 @@ O envio de ${r.student_name || "aluno"} (${quando}) será APAGADO e o grupo pode
     onRefresh();
   };
 
-  const sendPeerInvites = async () => {
+  const sendPeerInvites = async (onlyMissing = false) => {
     try {
-      const { data, error } = await supabase.functions.invoke("send-mt-peer-eval-invites", { body: { case_id: selectedCase.id } });
+      const { data, error } = await supabase.functions.invoke("send-mt-peer-eval-invites", { body: { case_id: selectedCase.id, only_missing: onlyMissing } });
       if (error) throw error;
       if (data?.reason === "already_sent") toast.info("Os convites deste processo já foram enviados e ainda estão válidos.");
       else if (data?.reason === "no_assignments") toast.error("Distribua os grupos neste processo antes.");
@@ -321,7 +321,8 @@ O envio de ${r.student_name || "aluno"} (${quando}) será APAGADO e o grupo pode
         {/* === Envios dos grupos (formato premium) === */}
         <TabsContent value="submissions" className="space-y-3">
           <div className="flex justify-end">
-            <Button size="sm" variant="outline" onClick={sendPeerInvites}>Enviar convites de avaliação entre colegas</Button>
+            <Button size="sm" variant="outline" onClick={() => sendPeerInvites(false)}>Enviar convites de avaliação entre colegas</Button>
+            <Button size="sm" variant="outline" className="ml-2" onClick={() => sendPeerInvites(true)}>Reenviar para quem falta</Button>
           </div>
           {caseAssigns.length === 0 ? (
             <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">Nenhum grupo distribuído neste processo.</CardContent></Card>

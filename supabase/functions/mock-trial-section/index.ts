@@ -130,9 +130,33 @@ AO FINAL, depois do último depoimento, acrescente UM bloco de código \`\`\`cha
   },
 };
 
+// Uma seção "generating" há mais que isto é considerada travada (a função foi derrubada) e pode ser gerada de novo.
+const GENERATING_STALE_MS = 3 * 60 * 1000;
+
+/**
+ * Altera as seções lendo o estado MAIS RECENTE do banco no momento de gravar, para que duas gerações
+ * ao mesmo tempo não sobrescrevam uma à outra com uma cópia velha do conjunto.
+ */
+async function patchSections(
+  admin: any,
+  caseId: string,
+  mutate: (sections: any[]) => any[],
+  extra: (sections: any[]) => Record<string, unknown> = () => ({}),
+) {
+  const { data: fresh } = await admin.from("mock_trial_cases").select("sections_json").eq("id", caseId).single();
+  const current: any[] = Array.isArray(fresh?.sections_json) ? fresh.sections_json : [];
+  const next = mutate(current);
+  const { error } = await admin.from("mock_trial_cases").update({ sections_json: next, ...extra(next) }).eq("id", caseId);
+  if (error) throw error;
+  return next;
+}
+const setSection = (sections: any[], key: string, patch: Record<string, unknown>) =>
+  sections.map((x) => (x.key === key ? { ...x, ...patch } : x));
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
+  let ctx: { admin: any; caseId: string; sectionKey: string } | null = null;
   try {
     const authHeader = req.headers.get("Authorization") || "";
     const token = authHeader.replace(/^Bearer\s+/i, "");
@@ -153,6 +177,7 @@ Deno.serve(async (req) => {
     }
 
     const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    ctx = { admin, caseId, sectionKey };
 
     const { data: caseRow } = await admin
       .from("mock_trial_cases")
@@ -174,9 +199,13 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: "Seção desconhecida" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    // Mark generating
-    sections[targetIdx] = { ...target, status: "generating", error: null };
-    await admin.from("mock_trial_cases").update({ sections_json: sections }).eq("id", caseId);
+    // Já está gerando (clique duplo ou outra aba): não começa de novo, a menos que tenha travado
+    if (target.status === "generating" && target.generating_since && Date.now() - new Date(target.generating_since).getTime() < GENERATING_STALE_MS) {
+      return new Response(JSON.stringify({ error: "Esta seção já está sendo gerada. Aguarde alguns instantes." }), { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // Marca "gerando" sem tocar nas outras seções
+    await patchSections(admin, caseId, (cur) => setSection(cur, sectionKey, { status: "generating", error: null, generating_since: new Date().toISOString() }));
 
     // Build context from previously generated sections (only ready ones with content)
     const priorContext = sections
@@ -245,8 +274,7 @@ O processo é um júri educativo e deve ser genuinamente disputável: nenhuma se
     if (!response.ok) {
       const txt = await response.text().catch(() => "");
       console.error("AI error:", response.status, txt);
-      sections[targetIdx] = { ...target, status: "failed", error: `AI ${response.status}` };
-      await admin.from("mock_trial_cases").update({ sections_json: sections }).eq("id", caseId);
+      await patchSections(admin, caseId, (cur) => setSection(cur, sectionKey, { status: "failed", error: `AI ${response.status}`, generating_since: null }));
       if (response.status === 429) return new Response(JSON.stringify({ error: "Limite de uso atingido" }), { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       if (response.status === 402) return new Response(JSON.stringify({ error: "Créditos esgotados" }), { status: 402, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       throw new Error(`AI ${response.status}`);
@@ -255,6 +283,9 @@ O processo é um júri educativo e deve ser genuinamente disputável: nenhuma se
     const data = await response.json();
     const rawContent = (data?.choices?.[0]?.message?.content || "").trim();
     if (!rawContent) throw new Error("Conteúdo vazio retornado pela IA");
+    // A IA parou por limite de tamanho: o texto pode estar cortado
+    const finishReason = String(data?.choices?.[0]?.finish_reason || "").toLowerCase();
+    const cortado = finishReason === "length" || finishReason === "max_tokens";
 
     // Extract image-manifest JSON block (if any) and strip it from saved content
     let imageManifest: Array<{ slug: string; title?: string; caption?: string; prompt?: string }> = [];
@@ -290,22 +321,33 @@ O processo é um júri educativo e deve ser genuinamente disputável: nenhuma se
     const content = rawContent
       .replace(/```image-manifest[\s\S]*?```/gi, "")
       .replace(/```characters-manifest[\s\S]*?```/gi, "")
+      // bloco de manifesto sem o fecho (texto cortado): não vai para o conteúdo do aluno
+      .replace(/```(?:image|characters)-manifest[\s\S]*$/i, "")
       .trim();
+    const pareceCortado = cortado || !/[.!?"”)\]]\s*$/.test(content);
 
-    sections[targetIdx] = { ...target, status: "ready", content, error: null };
     if (sectionKey === "depoimentos_testemunhas" && newWitnesses.length > 0) {
       const kept = ((caseRow.characters_json as any[]) || []).filter((c) => c?.side !== "prosecution" && c?.side !== "defense");
       await admin.from("mock_trial_cases").update({ characters_json: [...kept, ...newWitnesses] }).eq("id", caseId);
     }
-    const reassembled = sections
-      .filter((s: any) => s.status === "ready" && s.content && !TEACHER_ONLY_KEYS.includes(s.key))
-      .map((s: any) => `## ${s.title}\n\n${s.content}`)
-      .join("\n\n---\n\n");
-
-    await admin
-      .from("mock_trial_cases")
-      .update({ sections_json: sections, process_content: reassembled })
-      .eq("id", caseId);
+    // Grava só esta seção sobre o estado mais recente e remonta o processo a partir dele
+    await patchSections(
+      admin,
+      caseId,
+      (cur) => setSection(cur, sectionKey, {
+        status: "ready",
+        content,
+        generating_since: null,
+        // o texto fica salvo, mas com aviso para o professor revisar
+        error: pareceCortado ? "O texto parece ter sido cortado no final. Leia a seção e, se faltar algo, gere de novo." : null,
+      }),
+      (next) => ({
+        process_content: next
+          .filter((x: any) => x.status === "ready" && x.content && !TEACHER_ONLY_KEYS.includes(x.key))
+          .map((x: any) => `## ${x.title}\n\n${x.content}`)
+          .join("\n\n---\n\n"),
+      }),
+    );
 
     // Queue contextualized image generation only if anchors are present (0 = no images)
     const slugMatches = Array.from(content.matchAll(/\[\[IMAGE:([a-z0-9-]+)\]\]/gi)).map((m: any) => m[1]);
@@ -352,6 +394,14 @@ O processo é um júri educativo e deve ser genuinamente disputável: nenhuma se
     });
   } catch (e) {
     console.error("section error:", e);
+    // Nunca deixa a seção presa em "generating": volta para "falhou" e libera o botão
+    if (ctx) {
+      try {
+        const c = ctx;
+        await patchSections(c.admin, c.caseId, (cur) =>
+          cur.map((x) => (x.key === c.sectionKey && x.status === "generating" ? { ...x, status: "failed", error: (e as Error).message, generating_since: null } : x)));
+      } catch (e2) { console.error("could not mark section failed:", e2); }
+    }
     return new Response(JSON.stringify({ error: (e as Error).message }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
