@@ -27,6 +27,8 @@ import { SoapV2Grading } from "@/components/soap/SoapV2Grading";
 import SoapV2Panorama from "@/components/soap/SoapV2Panorama";
 import SoapV2Lote from "@/components/soap/SoapV2Lote";
 import { PESO_RUBRICA_V2, respostaEhSoapV2 } from "@/lib/soap-v2-rubrica";
+import EscreverFeedback from "@/components/feedback/EscreverFeedback";
+import { correcaoDeJson } from "@/lib/feedback-correcao";
 
 export default function SoapControl() {
   const { roomId } = useParams<{ roomId: string }>();
@@ -366,7 +368,7 @@ export default function SoapControl() {
       toast({ title: "Correção concluída!", description: "A IA avaliou o SOAP com base na anamnese." });
       queryClient.invalidateQueries({ queryKey: ["soap-responses", roomId] });
       if (data?.score != null) setAdminScore(String(data.score));
-      if (data?.feedback) setAdminFeedback(data.feedback);
+      /* o texto final agora vem do botão "Escrever feedback" */
     } catch (err: any) {
       toast({ title: "Erro na correção", description: err.message, variant: "destructive" });
     } finally {
@@ -753,7 +755,17 @@ export default function SoapControl() {
                       </div>
                       <div>
                         <Label>Feedback</Label>
-                        <Textarea value={adminFeedback} onChange={(e) => setAdminFeedback(e.target.value)} rows={4} />
+                        <EscreverFeedback
+                          area="soap"
+                          roomId={roomId!}
+                          destinatario="aluno"
+                          contexto="SOAP individual escrito depois de uma anamnese simulada entre colegas"
+                          nota={(() => { const n = Number(String(adminScore || selectedResponse.ai_score || "").replace(",", ".")); return adminScore !== "" || selectedResponse.ai_score != null ? (Number.isFinite(n) ? n : null) : null; })()}
+                          correcaoTexto={correcaoDeJson(selectedResponse.ai_feedback_json, ((forms.find((f: any) => f.id === selectedResponse.form_id)?.content_json as any[]) || []))}
+                          valorAtual={adminFeedback}
+                          onGerado={setAdminFeedback}
+                        />
+                        <Textarea className="mt-2" value={adminFeedback} onChange={(e) => setAdminFeedback(e.target.value)} rows={8} />
                       </div>
                       <div className="flex gap-2">
                         <Button onClick={saveAdminScore}>Salvar Nota</Button>

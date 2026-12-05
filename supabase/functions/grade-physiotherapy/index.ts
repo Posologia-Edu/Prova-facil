@@ -46,7 +46,7 @@ serve(async (req) => {
     const systemPrompt = moduleSystemPrompts[module_type] || moduleSystemPrompts.avaliacao_funcional;
     const { response: aiResponse } = await callAiWithFallback({
       messages: [
-        { role: "system", content: `${systemPrompt}\n\nDê uma nota de 0 a 10,0 e feedback detalhado em português. Retorne usando a função fornecida.` },
+        { role: "system", content: `${systemPrompt}\n\nDê uma nota de 0 a 10,0. Seja justo: penalize o que está errado ou ausente, não o que foi escrito de forma diferente do espelho; sinônimos contam como acerto, e erro de digitação não reduz a nota quando o conteúdo é inequívoco. O feedback de cada item tem de 1 a 3 frases, em prosa, falando com a dupla por "vocês", dizendo nominalmente o que faltou e o que se esperava; sem "Parabéns", "Excelente", "o aluno", "de acordo com o espelho", travessão, negrito nem listas, e sem a nota no texto. O general_feedback é um resumo de 2 a 3 frases em prosa. O texto final para a dupla é escrito depois pelo professor. Retorne usando a função fornecida.` },
         { role: "user", content: comparisonPrompt },
       ],
       tools: gradingTools,

@@ -15,6 +15,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { toast } from "@/hooks/use-toast";
 import { ArrowLeft, Users, FileText, BarChart3, Bot, CheckCircle, Loader2, ChevronDown, ChevronRight, Lock } from "lucide-react";
 import { dentistryModuleLabel, type DentistryModuleType } from "@/lib/dentistry-modules";
+import EscreverFeedback from "@/components/feedback/EscreverFeedback";
+import { correcaoDeJson } from "@/lib/feedback-correcao";
 
 type FormField = { id: string; label: string; type: string; options?: string[]; max_score?: number };
 
@@ -73,7 +75,7 @@ export default function DentistryControl() {
       const { data, error } = await supabase.functions.invoke("grade-dentistry", { body: { room_id: roomId, module_type: mt, pair_index: selectedPairIndex, response: selectedResp ? { id: selectedResp.id, answers_json: selectedResp.answers_json, clinical_case_id: selectedResp.clinical_case_id } : null, answer_key: answerKeyForm?.content_json || null, form_fields: standardForm?.content_json || [] } });
       if (error) throw error;
       toast({ title: "Correção concluída!" }); queryClient.invalidateQueries({ queryKey: ["dentistry-responses", roomId] });
-      if (data?.score != null) setAdminScore(String(data.score)); if (data?.feedback) setAdminFeedback(data.feedback);
+      if (data?.score != null) setAdminScore(String(data.score)); /* o texto final agora vem do botão "Escrever feedback" */
     } catch (err: any) { toast({ title: "Erro na correção", description: err.message, variant: "destructive" }); }
     finally { setGradingAI(false); }
   };
@@ -168,7 +170,7 @@ export default function DentistryControl() {
         <TabsContent value="grading" className="mt-6 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="space-y-2"><h3 className="font-medium text-sm">Selecionar Dupla</h3>{pairIndicesWithResponses.map(pairIdx => { const resp = responses.find(r => r.pair_index === pairIdx && r.form_id === standardForm?.id); return (<Button key={pairIdx} variant={selectedPairIndex === pairIdx ? "default" : "outline"} className="w-full justify-start" size="sm" onClick={() => handleSelectPair(pairIdx)}>{pairNames(pairIdx)}{resp?.admin_score != null && <Badge className="ml-auto" variant="secondary">{resp.admin_score}</Badge>}</Button>); })}</div>
-            <div className="md:col-span-3 space-y-4">{selectedPairIndex !== null ? (<Card><CardContent className="p-4 space-y-4"><div><Label>Nota do Professor (0-10)</Label><Input type="number" value={adminScore} onChange={e => setAdminScore(e.target.value)} min={0} max={10} step={0.5} /></div><div><Label>Feedback</Label><Textarea value={adminFeedback} onChange={e => setAdminFeedback(e.target.value)} rows={3} /></div><div className="flex gap-2"><Button onClick={saveAdminEvaluation}>Salvar Avaliação</Button><Button variant="outline" onClick={gradeWithAI} disabled={gradingAI}>{gradingAI ? <><Loader2 className="h-4 w-4 mr-1 animate-spin" />Corrigindo...</> : <><Bot className="h-4 w-4 mr-1" />Corrigir com IA</>}</Button></div></CardContent></Card>) : <p className="text-sm text-muted-foreground">Selecione uma dupla para avaliar.</p>}</div>
+            <div className="md:col-span-3 space-y-4">{selectedPairIndex !== null ? (<Card><CardContent className="p-4 space-y-4"><div><Label>Nota do Professor (0-10)</Label><Input type="number" value={adminScore} onChange={e => setAdminScore(e.target.value)} min={0} max={10} step={0.5} /></div><div><Label>Feedback</Label><EscreverFeedback area="dentistry" roomId={roomId!} contexto="Simulação realística de Odontologia em dupla" nota={(() => { const n = Number(String(adminScore || selectedResp?.ai_score || "").replace(",", ".")); return adminScore !== "" || selectedResp?.ai_score != null ? (Number.isFinite(n) ? n : null) : null; })()} correcaoTexto={correcaoDeJson(selectedResp?.ai_feedback_json, (standardForm?.content_json as any[]) || [])} valorAtual={adminFeedback} onGerado={setAdminFeedback} /><Textarea className="mt-2" value={adminFeedback} onChange={e => setAdminFeedback(e.target.value)} rows={8} /></div><div className="flex gap-2"><Button onClick={saveAdminEvaluation}>Salvar Avaliação</Button><Button variant="outline" onClick={gradeWithAI} disabled={gradingAI}>{gradingAI ? <><Loader2 className="h-4 w-4 mr-1 animate-spin" />Corrigindo...</> : <><Bot className="h-4 w-4 mr-1" />Corrigir com IA</>}</Button></div></CardContent></Card>) : <p className="text-sm text-muted-foreground">Selecione uma dupla para avaliar.</p>}</div>
           </div>
         </TabsContent>
       </Tabs>
