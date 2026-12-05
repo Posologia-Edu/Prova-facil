@@ -19,6 +19,15 @@ const json = (body: unknown, status = 200) =>
 
 const ATIVAS = new Set(["announcement", "prosecution", "defense", "jury_questions", "deliberation", "verdict"]);
 
+// Depois do "Finalizar" do juiz, o grupo ainda pode enviar o formulário por este tempo (o texto digitado não se perde).
+const JANELA_APOS_FINALIZAR_MS = 10 * 60 * 1000;
+const aceitaEnvio = (s: any) =>
+  ATIVAS.has(s.status) ||
+  (s.status === "finished" && !!s.finished_at && Date.now() - new Date(s.finished_at).getTime() <= JANELA_APOS_FINALIZAR_MS);
+
+// Escapa os curingas do ilike (% _ \) para que o código digitado seja sempre tratado como texto
+const escapaLike = (t: string) => t.replace(/[\\%_]/g, (c) => "\\" + c);
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -33,7 +42,7 @@ serve(async (req) => {
     let juri = juris?.[0];
     if (!juri) {
       // o código pode ter sido digitado em outra caixa
-      const { data: alt } = await db.from("mock_trials").select("id, title, access_code, status").ilike("access_code", access_code.trim()).limit(1);
+      const { data: alt } = await db.from("mock_trials").select("id, title, access_code, status").ilike("access_code", escapaLike(access_code.trim())).limit(1);
       juri = alt?.[0];
     }
     if (!juri) return json({ ok: false, motivo: "juri" });
@@ -82,11 +91,14 @@ serve(async (req) => {
     const { data: atrib } = casoIds.length
       ? await db.from("mock_trial_assignments").select("case_id, group_id, role").in("case_id", casoIds).eq("group_id", meuGrupo.id)
       : { data: [] as any[] };
-    const { data: sessoes } = casoIds.length
-      ? await db.from("mock_trial_sessions")
-          .select("id, case_id, status, current_phase_started_at, phase_duration_seconds, is_paused, paused_remaining_seconds")
-          .in("case_id", casoIds)
-      : { data: [] as any[] };
+    const colsSessao = "id, case_id, status, current_phase_started_at, phase_duration_seconds, is_paused, paused_remaining_seconds";
+    let sessoes: any[] = [];
+    if (casoIds.length) {
+      // finished_at vem do SQL do lote 1; sem a coluna, a janela depois do Finalizar simplesmente não existe
+      let r: any = await db.from("mock_trial_sessions").select(`${colsSessao}, finished_at`).in("case_id", casoIds).order("created_at");
+      if (r.error) r = await db.from("mock_trial_sessions").select(colsSessao).in("case_id", casoIds).order("created_at");
+      sessoes = r.data || [];
+    }
     const { data: formularios } = await db.from("mock_trial_forms").select("id, target_role, title, fields_json").eq("mock_trial_id", juri.id);
 
     const papelDoCaso = (casoId: string) => (atrib || []).find((a: any) => a.case_id === casoId)?.role || null;
@@ -100,7 +112,7 @@ serve(async (req) => {
       if (!sessao) return json({ error: "Sessão inválida" }, 400);
       const papel = papelDoCaso(sessao.case_id);
       if (!papel) return json({ error: "Seu grupo não participa deste processo" }, 403);
-      if (!ATIVAS.has(sessao.status)) return json({ error: "A sessão não está aberta para envio" }, 409);
+      if (!aceitaEnvio(sessao)) return json({ error: "A sessão não está aberta para envio" }, 409);
       const form = (formularios || []).find((f: any) => f.id === form_id);
       if (!form || form.target_role !== papel) return json({ error: "Formulário inválido para o seu papel" }, 403);
 
@@ -113,6 +125,8 @@ serve(async (req) => {
         student_email: eu.student_email, student_name: eu.student_name,
         response_json: { ...answers, __group_members__: membros },
       });
+      // duplo clique ou dois colegas ao mesmo tempo: o índice único recusa o segundo
+      if (error?.code === "23505") return json({ ok: false, motivo: "ja_enviado" });
       if (error) return json({ error: error.message }, 500);
       return json({ ok: true, integrantes: membros.length });
     }
@@ -121,7 +135,7 @@ serve(async (req) => {
     const casosVisiveis = (casos || []).map((c: any) => {
       const papel = papelDoCaso(c.id);
       const sessao = (sessoes || []).find((s: any) => s.case_id === c.id);
-      const ativa = !!sessao && ATIVAS.has(sessao.status);
+      const ativa = !!sessao && aceitaEnvio(sessao);
       return {
         id: c.id, position: c.position, case_number: c.case_number, title: c.title,
         // o processo só vai para quem participa dele
@@ -151,7 +165,7 @@ serve(async (req) => {
       integrantes: membros,
       casos: casosVisiveis,
       atribuicoes: atrib || [],
-      sessoes: sessoes || [],
+      sessoes: (sessoes || []).map(({ finished_at, ...resto }: any) => ({ ...resto, aberta_para_envio: aceitaEnvio({ ...resto, finished_at }) })),
       formularios: formulariosVisiveis,
       imagens: imagens || [],
       enviados: (respostas || []).map((r: any) => `${r.session_id}:${r.form_id}`),

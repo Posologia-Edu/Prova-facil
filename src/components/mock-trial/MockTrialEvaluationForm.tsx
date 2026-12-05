@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import FormRenderer from "@/components/forms/FormRenderer";
-import type { FormField } from "@/components/forms/types";
+import { NA_ANSWER, type FormField } from "@/components/forms/types";
 import { toast } from "sonner";
 import { CheckCircle2, Save } from "lucide-react";
 import {
@@ -35,11 +35,13 @@ export function MockTrialEvaluationForm({
   evaluatedRole,
   evaluatorType,
   evaluatorName,
-  fields,
+  fields: rawFields,
   existing,
   onSaved,
   onSave,
 }: Props) {
+  // Todo critério pode ser marcado "Não se aplica": é a única forma de deixar um critério fora da nota.
+  const fields = rawFields.map((f) => (f.type === "scale" ? { ...f, allow_na: true } : f));
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -49,12 +51,20 @@ export function MockTrialEvaluationForm({
       // Hidrata escalas a partir de criteria + comentário
       const init: Record<string, any> = { ...(existing.criteria_json || {}) };
       if (existing.feedback) init.comments = existing.feedback;
+      // critério que não está na avaliação gravada ficou de fora da nota: volta marcado "Não se aplica"
+      for (const f of fields) if (f.type === "scale" && init[f.id] == null) init[f.id] = NA_ANSWER;
       setAnswers(init);
       setSavedAt(existing.updated_at || existing.created_at);
     }
   }, [existing?.id]);
 
   const handleSave = async () => {
+    // Critério em branco não pode ficar de fora da média sem ninguém perceber
+    const emBranco = fields.filter((f) => f.type === "scale" && typeof answers[f.id] !== "number" && answers[f.id] !== NA_ANSWER);
+    if (emBranco.length > 0) {
+      toast.error(`Responda todos os critérios (ou marque "Não se aplica"). Faltam: ${emBranco.map((f) => f.label).slice(0, 3).join("; ")}${emBranco.length > 3 ? ` e mais ${emBranco.length - 3}` : ""}.`);
+      return;
+    }
     setSaving(true);
     const { score, criteria } = computeScoreFromCriteria(fields, answers);
     const payload = {

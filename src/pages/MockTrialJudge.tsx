@@ -265,6 +265,7 @@ export default function MockTrialJudge() {
 
   const finishSession = async () => {
     if (!session?.id) return;
+    if (!window.confirm("Finalizar este processo? Os grupos ainda poderão enviar o formulário por 10 minutos.")) return;
     try {
       const d = await chamar({ action: "fase", op: "finalizar", case_id: selectedCaseId });
       if (d.sessao) setSession(d.sessao);
@@ -275,18 +276,22 @@ export default function MockTrialJudge() {
     setIsRunning(false);
     setTimeLeft(0);
 
-    // Peer evaluation invites — fires once per case, independent of grading
-    // (AI/judge/teacher scores can still be edited later without blocking this).
-    if (selectedCaseId) {
-      supabase.functions
-        .invoke("send-mt-peer-eval-invites", { body: { case_id: selectedCaseId } })
-        .then(({ error }) => {
-          if (error) console.warn("Peer eval invite failed:", error);
-        })
-        .catch((err) => console.warn("Peer eval invite failed:", err));
+    // Convites de avaliação entre colegas: saem só depois da janela de envio dos formulários (10 min),
+    // para não tirar o aluno do que ele ainda está escrevendo. Se esta aba for fechada antes, o professor
+    // envia pelo botão "Enviar convites" na aba Resultados (a função não repete convites ainda válidos).
+    const casoFinalizado = selectedCaseId;
+    if (casoFinalizado) {
+      setTimeout(() => {
+        supabase.functions
+          .invoke("send-mt-peer-eval-invites", { body: { case_id: casoFinalizado } })
+          .then(({ error }) => {
+            if (error) console.warn("Peer eval invite failed:", error);
+          })
+          .catch((err) => console.warn("Peer eval invite failed:", err));
+      }, 10 * 60 * 1000);
     }
 
-    toast.success("Sessão finalizada. Avançando para o próximo processo...");
+    toast.success("Sessão finalizada. Os grupos têm 10 minutos para concluir o envio. Avançando para o próximo processo...");
     // Auto-advance to next case
     const idx = cases.findIndex(c => c.id === selectedCaseId);
     if (idx >= 0 && idx < cases.length - 1) {

@@ -22,6 +22,18 @@ const FASES = new Set(["announcement", "prosecution", "defense", "jury_questions
 const normaliza = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 const limita = (n: unknown, max: number) => Math.max(0, Math.min(max, Math.floor(Number(n) || 0)));
 
+// Devolve a sessão do processo (a mais antiga); cria se não existir. Com o índice único do SQL do lote 1,
+// duas chamadas ao mesmo tempo não criam duas: quem perde a corrida lê a que o outro criou.
+async function obterSessao(db: any, caseId: string) {
+  const ler = async () => (await db.from("mock_trial_sessions").select("*").eq("case_id", caseId).order("created_at").limit(1)).data?.[0];
+  let sessao = await ler();
+  if (sessao) return { sessao };
+  const { data: nova, error } = await db.from("mock_trial_sessions").insert({ case_id: caseId }).select().single();
+  if (!error) return { sessao: nova };
+  sessao = await ler();
+  return sessao ? { sessao } : { erro: error.message };
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -45,22 +57,19 @@ serve(async (req) => {
     if (action === "fase") {
       const { op, phase_key, duration, remaining } = body;
       if (typeof case_id !== "string" || !casoIds.includes(case_id)) return json({ error: "Processo inválido" }, 400);
-      const { data: sessoes } = await db.from("mock_trial_sessions").select("*").eq("case_id", case_id).limit(1);
-      let sessao = sessoes?.[0];
-      if (!sessao) {
-        const { data: nova, error } = await db.from("mock_trial_sessions").insert({ case_id }).select().single();
-        if (error) return json({ error: error.message }, 500);
-        sessao = nova;
-      }
+      const obtida = await obterSessao(db, case_id);
+      if (!obtida.sessao) return json({ error: obtida.erro || "Não foi possível criar a sessão" }, 500);
+      const sessao = obtida.sessao;
       let campos: Record<string, unknown>;
       if (op === "iniciar") {
         if (!FASES.has(phase_key)) return json({ error: "Fase inválida" }, 400);
         campos = {
           status: phase_key, current_phase_started_at: new Date().toISOString(),
           phase_duration_seconds: limita(duration, 7200), is_paused: false, paused_remaining_seconds: null,
+          finished_at: null,
         };
       } else if (op === "finalizar") {
-        campos = { status: "finished", current_phase_started_at: null, phase_duration_seconds: null, is_paused: false, paused_remaining_seconds: null };
+        campos = { status: "finished", current_phase_started_at: null, phase_duration_seconds: null, is_paused: false, paused_remaining_seconds: null, finished_at: new Date().toISOString() };
       } else if (op === "pausar") {
         campos = { is_paused: true, paused_remaining_seconds: limita(remaining, 7200) };
       } else if (op === "retomar") {
@@ -71,7 +80,12 @@ serve(async (req) => {
           current_phase_started_at: new Date(Date.now() - (total - resta) * 1000).toISOString(),
         };
       } else return json({ error: "Operação inválida" }, 400);
-      const { data, error } = await db.from("mock_trial_sessions").update(campos).eq("id", sessao.id).select().single();
+      let { data, error } = await db.from("mock_trial_sessions").update(campos).eq("id", sessao.id).select().single();
+      if (error && /finished_at|column/i.test(error.message || "")) {
+        // SQL do lote 1 ainda não rodou: grava sem a coluna nova
+        const { finished_at: _ignorado, ...semColuna } = campos as any;
+        ({ data, error } = await db.from("mock_trial_sessions").update(semColuna).eq("id", sessao.id).select().single());
+      }
       if (error) return json({ error: error.message }, 500);
       return json({ ok: true, sessao: data });
     }
@@ -83,7 +97,7 @@ serve(async (req) => {
       const { data: atrib } = await db.from("mock_trial_assignments").select("role").eq("case_id", case_id).eq("group_id", group_id).limit(1);
       const papel = atrib?.[0]?.role;
       if (papel !== "prosecution" && papel !== "defense") return json({ error: "O juiz só avalia Acusação e Defesa" }, 403);
-      const { data: sessoes } = await db.from("mock_trial_sessions").select("id").eq("case_id", case_id).limit(1);
+      const { data: sessoes } = await db.from("mock_trial_sessions").select("id").eq("case_id", case_id).order("created_at").limit(1);
       if (!sessoes?.[0]) return json({ error: "Sessão ainda não criada" }, 409);
       const nota = Number(score);
       if (!Number.isFinite(nota) || nota < 0 || nota > 10) return json({ error: "Nota inválida" }, 400);
@@ -118,12 +132,7 @@ serve(async (req) => {
 
     let sessao: any = null, respostas: any[] = [], avaliacoes: any[] = [], imagens: any[] = [];
     if (typeof case_id === "string" && casoIds.includes(case_id)) {
-      const { data: ss } = await db.from("mock_trial_sessions").select("*").eq("case_id", case_id).limit(1);
-      sessao = ss?.[0];
-      if (!sessao) {
-        const { data: nova } = await db.from("mock_trial_sessions").insert({ case_id }).select().single();
-        sessao = nova;
-      }
+      sessao = (await obterSessao(db, case_id)).sessao || null;
       if (sessao) {
         const { data: rs } = await db.from("mock_trial_responses").select("id, group_id, form_id, session_id").eq("session_id", sessao.id);
         respostas = rs || [];

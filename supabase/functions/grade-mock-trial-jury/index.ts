@@ -6,6 +6,7 @@
 // Persiste em mock_trial_evaluations (evaluator_type='ai_jury') com provedor e modelo.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { forbidden, getUserId, unauthorized } from "../_shared/auth-guard.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { AI_ADVOCACY_CRITERIA, SCORE_BANDS, weightedCriteriaScore } from "../_shared/mock-trial-rubrics.ts";
 import { DATA_NOTICE, formatResponses, rubricToPrompt, saveAiEvaluations, validateEvaluationCall } from "../_shared/mock-trial-ai.ts";
@@ -62,6 +63,12 @@ Deno.serve(async (req) => {
 
     const caseRow: any = session.mock_trial_cases;
     if (!caseRow) throw new Error("Caso não encontrado");
+
+    // Só o professor dono do júri pode pedir a avaliação (o identificador da sessão é visível ao aluno)
+    const uid = await getUserId(req);
+    if (!uid) return unauthorized(corsHeaders);
+    const { data: dono } = await sb.from("mock_trials").select("user_id").eq("id", caseRow.mock_trial_id).maybeSingle();
+    if (!dono || dono.user_id !== uid) return forbidden(corsHeaders);
 
     // Atribuições e grupos
     const { data: assignments } = await sb

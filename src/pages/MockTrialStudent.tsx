@@ -12,6 +12,7 @@ import { Gavel, FileText, ClipboardList, Users, Clock } from "lucide-react";
 import FormRenderer from "@/components/forms/FormRenderer";
 import type { FormField } from "@/components/forms/types";
 import { LegalProcessRenderer } from "@/components/mock-trial/LegalProcessRenderer";
+import { missingRequiredFields } from "@/lib/mock-trial-utils";
 
 const PHASE_LABELS: Record<string, string> = {
   pending: "Aguardando início",
@@ -311,8 +312,10 @@ export default function MockTrialStudent() {
 
       {(() => {
         const sessionStatus = selectedSession?.status || "pending";
-        const isSessionActive = ACTIVE_STATUSES.has(sessionStatus);
-        const isFinished = sessionStatus === "finished";
+        // Depois do Finalizar o servidor ainda aceita envios por alguns minutos (aberta_para_envio)
+        const emJanelaFinal = sessionStatus === "finished" && !!selectedSession?.aberta_para_envio;
+        const isSessionActive = ACTIVE_STATUSES.has(sessionStatus) || emJanelaFinal;
+        const isFinished = sessionStatus === "finished" && !emJanelaFinal;
 
         // Session finished → block everyone
         if (isFinished) {
@@ -366,6 +369,13 @@ export default function MockTrialStudent() {
         // Active + participant → show full content
         return (
           <Tabs defaultValue="process" className="space-y-4">
+            {emJanelaFinal && (
+              <Card className="border-warning/50 bg-warning/10">
+                <CardContent className="py-3 text-sm">
+                  O(A) juiz(a) encerrou o processo, mas o envio do formulário continua aberto por alguns minutos. Envie agora o que falta.
+                </CardContent>
+              </Card>
+            )}
             <TabsList>
               <TabsTrigger value="process"><FileText className="h-4 w-4 mr-1" />Processo</TabsTrigger>
               {myCharacters.length > 0 && <TabsTrigger value="characters"><Users className="h-4 w-4 mr-1" />Personagens</TabsTrigger>}
@@ -412,10 +422,11 @@ export default function MockTrialStudent() {
             )}
 
             {myForms.length > 0 && (
-              <TabsContent value="forms">
+              <TabsContent value="forms" forceMount className="data-[state=inactive]:hidden">
                 {myForms.map((form: any) => (
                   <MockTrialFormCard
-                    key={form.id}
+                    key={`${selectedSession?.id}:${form.id}`}
+                    draftKey={`mt_draft:${accessCode}:${selectedSession?.id}:${form.id}:${(pollKey || studentEmail).trim().toLowerCase()}`}
                     form={form}
                     alreadySubmitted={submittedFormKeys.has(`${selectedSession?.id}:${form.id}`)}
                     onSubmit={(answers) => submitResponse(form.id, answers)}
@@ -435,23 +446,48 @@ function MockTrialFormCard({
   form,
   onSubmit,
   alreadySubmitted = false,
+  draftKey,
 }: {
   form: any;
   onSubmit: (answers: Record<string, any>) => Promise<boolean> | void;
   alreadySubmitted?: boolean;
+  draftKey?: string;
 }) {
-  const [answers, setAnswers] = useState<Record<string, any>>({});
+  // Rascunho no navegador do aluno: sobrevive a trocar de aba, recarregar a página e ao fim da sessão
+  const [answers, setAnswers] = useState<Record<string, any>>(() => {
+    if (!draftKey) return {};
+    try {
+      const raw = localStorage.getItem(draftKey);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
+  });
   const [submitted, setSubmitted] = useState(false);
   const [sending, setSending] = useState(false);
 
+  useEffect(() => {
+    if (!draftKey || submitted || alreadySubmitted) return;
+    try {
+      if (Object.keys(answers).length === 0) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, JSON.stringify(answers));
+    } catch { /* armazenamento cheio ou bloqueado: segue sem rascunho */ }
+  }, [answers, draftKey, submitted, alreadySubmitted]);
+
   const handleSubmit = async () => {
     if (submitted || alreadySubmitted || sending) return;
+    const faltam = missingRequiredFields((form.fields_json || []) as any[], answers);
+    if (faltam.length > 0) {
+      toast.error(`Responda os campos obrigatórios antes de enviar: ${faltam.slice(0, 4).join("; ")}${faltam.length > 4 ? ` e mais ${faltam.length - 4}` : ""}.`);
+      return;
+    }
+    if (!window.confirm("Depois de enviado, o formulário do seu grupo não poderá ser alterado (só o professor pode liberar um novo envio). Enviar agora?")) return;
     setSending(true);
     const result = await onSubmit(answers);
     setSending(false);
     // If onSubmit returns boolean, only mark submitted on success.
     // If it returns void, assume success (back-compat).
     if (result === false) return;
+    if (draftKey) { try { localStorage.removeItem(draftKey); } catch { /* ok */ } }
     setSubmitted(true);
   };
 

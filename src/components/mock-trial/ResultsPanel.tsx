@@ -85,6 +85,30 @@ export function ResultsPanel(props: Props) {
     }
   };
 
+  // Libera o reenvio de um grupo: apaga o envio dele neste processo (o texto antigo ainda aparece na confirmação)
+  const releaseSubmission = async (r: any, groupLabel: string) => {
+    const quando = r.created_at ? new Date(r.created_at).toLocaleString() : "";
+    if (!window.confirm(`Liberar novo envio para ${groupLabel}?
+
+O envio de ${r.student_name || "aluno"} (${quando}) será APAGADO e o grupo poderá enviar de novo. Se a IA já avaliou, reavalie depois.`)) return;
+    const { error } = await supabase.from("mock_trial_responses").delete().eq("id", r.id);
+    if (error) { toast.error("Não foi possível liberar: " + error.message); return; }
+    toast.success("Envio apagado: o grupo pode enviar de novo.");
+    onRefresh();
+  };
+
+  const sendPeerInvites = async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke("send-mt-peer-eval-invites", { body: { case_id: selectedCase.id } });
+      if (error) throw error;
+      if (data?.reason === "already_sent") toast.info("Os convites deste processo já foram enviados e ainda estão válidos.");
+      else if (data?.reason === "no_assignments") toast.error("Distribua os grupos neste processo antes.");
+      else toast.success(`Convites enviados: ${data?.sent ?? 0}${data?.errors?.length ? ` (${data.errors.length} falhas)` : ""}.`);
+    } catch (e: any) {
+      toast.error(e?.message || "Falha ao enviar os convites");
+    }
+  };
+
   const runJuryAi = async () => {
     if (!session?.id) {
       toast.error("Inicie a sessão deste processo no painel do juiz primeiro.");
@@ -296,6 +320,9 @@ export function ResultsPanel(props: Props) {
 
         {/* === Envios dos grupos (formato premium) === */}
         <TabsContent value="submissions" className="space-y-3">
+          <div className="flex justify-end">
+            <Button size="sm" variant="outline" onClick={sendPeerInvites}>Enviar convites de avaliação entre colegas</Button>
+          </div>
           {caseAssigns.length === 0 ? (
             <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">Nenhum grupo distribuído neste processo.</CardContent></Card>
           ) : (
@@ -370,7 +397,15 @@ export function ResultsPanel(props: Props) {
                                   <span className="text-xs text-muted-foreground font-normal">({r.student_email})</span>
                                 )}
                               </span>
-                              <span className="text-xs text-muted-foreground">{new Date(r.created_at).toLocaleString()}</span>
+                              <span className="flex items-center gap-2">
+                                <span className="text-xs text-muted-foreground">{new Date(r.created_at).toLocaleString()}</span>
+                                <Button
+                                  type="button" size="sm" variant="outline" className="h-7 text-xs"
+                                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); releaseSubmission(r, formatGroupLabel(group)); }}
+                                >
+                                  Liberar novo envio
+                                </Button>
+                              </span>
                             </summary>
                             <PremiumAnswers fields={formFields} answers={r.response_json || {}} />
                           </details>

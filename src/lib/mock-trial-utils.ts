@@ -12,3 +12,33 @@ export function formatGroupLabel(
   if (/^grupo\b/i.test(name)) return name;
   return `${base} – ${name}`;
 }
+
+const NA_VALUE = "__na__";
+
+/** Verdadeiro se a resposta de um campo tem algum conteúdo (texto, número, marcação, linha de tabela preenchida). */
+export function hasAnswerValue(v: unknown): boolean {
+  if (v == null) return false;
+  if (typeof v === "string") return v.trim().length > 0;
+  if (typeof v === "number") return Number.isFinite(v);
+  if (typeof v === "boolean") return v;
+  if (Array.isArray(v)) return v.some(hasAnswerValue);
+  if (typeof v === "object") return Object.values(v as Record<string, unknown>).some(hasAnswerValue);
+  return false;
+}
+
+/** Rótulos dos campos obrigatórios sem resposta. "Não se aplica" conta como resposta. */
+export function missingRequiredFields(
+  fields: { id: string; label?: string; type: string; required?: boolean }[],
+  answers: Record<string, unknown>,
+): string[] {
+  const out: string[] = [];
+  for (const f of fields || []) {
+    if (!f?.required || ["section_header", "image_block", "video_block"].includes(f.type)) continue;
+    const v = answers?.[f.id];
+    if (v === NA_VALUE) continue;
+    // escala: 0 só vale se o aluno mexeu no controle (valor numérico presente)
+    if (f.type === "scale") { if (typeof v !== "number") out.push(f.label || f.id); continue; }
+    if (!hasAnswerValue(v)) out.push(f.label || f.id);
+  }
+  return out;
+}
