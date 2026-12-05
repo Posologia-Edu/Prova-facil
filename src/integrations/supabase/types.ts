@@ -2629,6 +2629,55 @@ export type Database = {
           },
         ]
       }
+      exam_question_overrides: {
+        Row: {
+          correct_letters: string[] | null
+          created_at: string
+          created_by: string
+          id: string
+          mode: string
+          note: string | null
+          publication_id: string
+          question_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          correct_letters?: string[] | null
+          created_at?: string
+          created_by: string
+          id?: string
+          mode: string
+          note?: string | null
+          publication_id: string
+          question_id: string
+        }
+        Update: {
+          correct_letters?: string[] | null
+          created_at?: string
+          created_by?: string
+          id?: string
+          mode?: string
+          note?: string | null
+          publication_id?: string
+          question_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "exam_question_overrides_publication_id_fkey"
+            columns: ["publication_id"]
+            isOneToOne: false
+            referencedRelation: "exam_publications"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "exam_question_overrides_question_id_fkey"
+            columns: ["question_id"]
+            isOneToOne: false
+            referencedRelation: "question_bank"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       exam_questions: {
         Row: {
           created_at: string
@@ -2818,6 +2867,7 @@ export type Database = {
           semester_id: string | null
           status: string
           title: string
+          total_points: number | null
           updated_at: string
           user_id: string
         }
@@ -2834,6 +2884,7 @@ export type Database = {
           semester_id?: string | null
           status?: string
           title?: string
+          total_points?: number | null
           updated_at?: string
           user_id: string
         }
@@ -2849,6 +2900,7 @@ export type Database = {
           semester_id?: string | null
           status?: string
           title?: string
+          total_points?: number | null
           updated_at?: string
           user_id?: string
         }
@@ -5918,6 +5970,7 @@ export type Database = {
           id: string
           media_urls: string[] | null
           parent_id: string | null
+          superseded_by: string | null
           tags: string[] | null
           type: string
           updated_at: string
@@ -5934,6 +5987,7 @@ export type Database = {
           id?: string
           media_urls?: string[] | null
           parent_id?: string | null
+          superseded_by?: string | null
           tags?: string[] | null
           type?: string
           updated_at?: string
@@ -5949,6 +6003,7 @@ export type Database = {
           id?: string
           media_urls?: string[] | null
           parent_id?: string | null
+          superseded_by?: string | null
           tags?: string[] | null
           type?: string
           updated_at?: string
@@ -5958,6 +6013,13 @@ export type Database = {
           {
             foreignKeyName: "question_bank_parent_id_fkey"
             columns: ["parent_id"]
+            isOneToOne: false
+            referencedRelation: "question_bank"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "question_bank_superseded_by_fkey"
+            columns: ["superseded_by"]
             isOneToOne: false
             referencedRelation: "question_bank"
             referencedColumns: ["id"]
