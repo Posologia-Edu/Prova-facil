@@ -122,3 +122,15 @@ export async function saveAiEvaluations(sb: any, rows: any[], meta: AiEvalMeta) 
   }
   if (error) throw error;
 }
+
+/**
+ * Texto de seção de processo que parece ter sido cortado no meio de uma frase.
+ * Só vale quando a ÚLTIMA linha é de prosa longa (60 caracteres ou mais) e termina sem pontuação: peças jurídicas
+ * terminam em assinatura, cargo, data ou número de inscrição, que são linhas curtas e não contam.
+ */
+export function terminaNoMeioDaFrase(content: string): boolean {
+  const linhas = String(content || "").split(/\r?\n/).map((l) => l.replace(/[*_>#\-\s]+$/g, "").replace(/^[*_>#\-\s]+/g, "")).filter(Boolean);
+  const ultima = linhas[linhas.length - 1] || "";
+  if (ultima.length < 60) return false;
+  return !/[.!?:;"”)\]]$/.test(ultima);
+}

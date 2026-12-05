@@ -2,6 +2,7 @@
 // the case premise + previously generated sections, ensuring narrative coherence.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { terminaNoMeioDaFrase } from "../_shared/mock-trial-ai.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -324,7 +325,7 @@ O processo é um júri educativo e deve ser genuinamente disputável: nenhuma se
       // bloco de manifesto sem o fecho (texto cortado): não vai para o conteúdo do aluno
       .replace(/```(?:image|characters)-manifest[\s\S]*$/i, "")
       .trim();
-    const pareceCortado = cortado || !/[.!?"”)\]]\s*$/.test(content);
+    const pareceCortado = cortado || terminaNoMeioDaFrase(content);
 
     if (sectionKey === "depoimentos_testemunhas" && newWitnesses.length > 0) {
       const kept = ((caseRow.characters_json as any[]) || []).filter((c) => c?.side !== "prosecution" && c?.side !== "defense");

@@ -6,6 +6,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { terminaNoMeioDaFrase } from "../_shared/mock-trial-ai.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -248,8 +249,8 @@ function validateText(label: string, text: string, minWords: number, issues: str
   }
   const ph = findPlaceholders(text);
   if (ph.length) issues.push(`${label}: placeholders [${ph.join(", ")}]`);
-  const trimmed = text.trim();
-  if (!/[.!?\"”)]\s*$/.test(trimmed)) {
+  // Só é "truncado" quando a última linha é prosa longa sem pontuação; peças jurídicas terminam em assinatura, cargo ou data
+  if (terminaNoMeioDaFrase(text)) {
     issues.push(`${label}: parece truncado no final`);
   }
 }
