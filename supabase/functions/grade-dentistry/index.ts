@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -24,6 +25,10 @@ serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
     const { room_id, module_type, pair_index, response, answer_key, form_fields } = await req.json();
+    // Só o dono da sala corrige (antes, qualquer pessoa com o identificador de uma resposta podia sobrescrever a nota)
+    const userId = await getUserId(req);
+    if (!userId) return unauthorized(corsHeaders);
+    if (!room_id || !(await ownsRoom("dentistry_rooms", room_id, userId))) return forbidden(corsHeaders);
 
     let comparisonPrompt = "Avalie as respostas do aluno comparando com o espelho de respostas.\n\nA nota total é de 0 a 10,0 pontos.\n\n";
     if (response && answer_key) {
@@ -66,7 +71,7 @@ serve(async (req) => {
     if (response?.id) {
       const feedbackJson: Record<string, any> = {};
       (grading.items || []).forEach((item: any) => { feedbackJson[item.field_id] = { score: item.score, feedback: item.feedback }; });
-      await supabaseAdmin.from("dentistry_responses").update({ ai_score: totalScore, ai_feedback_json: { ...feedbackJson, feedback: grading.general_feedback } }).eq("id", response.id);
+      await supabaseAdmin.from("dentistry_responses").update({ ai_score: totalScore, ai_feedback_json: { ...feedbackJson, feedback: grading.general_feedback } }).eq("id", response.id).eq("room_id", room_id);
     }
 
     return new Response(JSON.stringify({ score: totalScore, feedback: grading.general_feedback || "" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });

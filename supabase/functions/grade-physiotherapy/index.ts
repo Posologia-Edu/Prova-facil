@@ -71,7 +71,7 @@ serve(async (req) => {
     if (response?.id) {
       const feedbackJson: Record<string, any> = {};
       (grading.items || []).forEach((item: any) => { feedbackJson[item.field_id] = { score: item.score, feedback: item.feedback }; });
-      await supabaseAdmin.from("physiotherapy_responses").update({ ai_score: totalScore, ai_feedback_json: { ...feedbackJson, feedback: grading.general_feedback } }).eq("id", response.id);
+      await supabaseAdmin.from("physiotherapy_responses").update({ ai_score: totalScore, ai_feedback_json: { ...feedbackJson, feedback: grading.general_feedback } }).eq("id", response.id).eq("room_id", room_id);
     }
 
     return new Response(JSON.stringify({ score: totalScore, feedback: grading.general_feedback || "" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
