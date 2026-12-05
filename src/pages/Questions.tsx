@@ -75,6 +75,9 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import RichTextRenderer from "@/components/RichTextRenderer";
 import QuestionImageUploader from "@/components/QuestionImageUploader";
+import { fetchAllRows } from "@/lib/paginate";
+import { validateQuestion, hasErrors } from "@/lib/question-validation";
+import { getQuestionUsage, type QuestionUsage } from "@/lib/question-usage";
 import { ImagePlus, Code, Sigma, Table as TableIcon } from "lucide-react";
 
 interface QuestionOption {
@@ -328,6 +331,10 @@ export default function QuestionsPage() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [selectedQuestion, setSelectedQuestion] = useState<Question | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Uso da questão a excluir (provas e provas já aplicadas), mostrado no diálogo de confirmação
+  const [deleteUsage, setDeleteUsage] = useState<QuestionUsage | "loading" | "error" | null>(null);
+  // Aviso de nova versão ao editar questão já aplicada
+  const [versionPrompt, setVersionPrompt] = useState<{ applied: number; total: number; resolve: (ok: boolean) => void } | null>(null);
 
   // Manual creation form state
   const [newType, setNewType] = useState("multiple_choice");
@@ -577,6 +584,18 @@ export default function QuestionsPage() {
     setCreateOpen(true);
   };
 
+  // D8: o mesmo critério de validade vale para salvar, gerar por IA, importar e publicar a prova.
+  const passesValidation = (type: string, content: any): boolean => {
+    const issues = validateQuestion(type, content);
+    const first = issues.find((i) => i.severity === "error");
+    if (first) {
+      toast.error(first.message);
+      return false;
+    }
+    for (const w of issues.filter((i) => i.severity === "warning")) toast.warning(w.message);
+    return !hasErrors(issues);
+  };
+
   const handleCreateQuestion = async () => {
     if (!newText.trim()) {
       toast.error("Digite o texto da questão.");
@@ -612,6 +631,83 @@ export default function QuestionsPage() {
         answer_key: newAnswerKey.trim() || undefined,
       };
 
+      if (!passesValidation(newType, contentJson)) { setSaving(false); return; }
+
+      const parentId = newType === "case_stem" ? null : (newParentId && newParentId !== "none" ? newParentId : null);
+
+      // D5: questão já aplicada não é alterada (mudaria as notas da prova aplicada): vira uma nova versão.
+      let usage: QuestionUsage;
+      try {
+        usage = await getQuestionUsage(editingId);
+      } catch {
+        setSaving(false);
+        toast.error("Não foi possível verificar o uso da questão. Tente de novo.");
+        return;
+      }
+
+      if (usage.appliedExamIds.length > 0) {
+        const ok = await new Promise<boolean>((resolve) =>
+          setVersionPrompt({ applied: usage.appliedExamIds.length, total: usage.examIds.length, resolve }),
+        );
+        setVersionPrompt(null);
+        if (!ok) { setSaving(false); return; }
+
+        const { data: created, error: insErr } = await supabase.from("question_bank").insert({
+          user_id: userData.user.id,
+          type: newType,
+          difficulty: newDifficulty,
+          bloom_level: newBloom,
+          tags,
+          embed_url: newEmbed || null,
+          content_json: contentJson,
+          parent_id: parentId,
+        } as any).select("id").single();
+        if (insErr || !created) {
+          setSaving(false);
+          toast.error("Não foi possível criar a nova versão da questão.");
+          return;
+        }
+
+        const { error: markErr } = await supabase.from("question_bank")
+          .update({ superseded_by: created.id, deleted_at: new Date().toISOString() } as any)
+          .eq("id", editingId);
+        if (markErr) {
+          await supabase.from("question_bank").delete().eq("id", created.id);
+          setSaving(false);
+          toast.error("Não foi possível arquivar a versão anterior; nada foi alterado.");
+          return;
+        }
+
+        // Provas ainda não aplicadas passam a usar a nova versão; as aplicadas ficam com a antiga.
+        const pending = usage.examIds.filter((id) => !usage.appliedExamIds.includes(id));
+        let repointFailed = false;
+        if (pending.length > 0) {
+          const { error: repErr } = await supabase.from("exam_questions")
+            .update({ question_id: created.id })
+            .eq("question_id", editingId)
+            .in("exam_id", pending);
+          if (repErr) repointFailed = true;
+        }
+        // Se a questão era um caso clínico, as questões-filhas acompanham a nova versão
+        if (newType === "case_stem") {
+          await supabase.from("question_bank").update({ parent_id: created.id } as any).eq("parent_id", editingId);
+        }
+
+        setSaving(false);
+        if (repointFailed) {
+          toast.warning("Nova versão criada, mas não foi possível atualizar as provas ainda não aplicadas. Troque a questão nelas manualmente.");
+        } else {
+          toast.success(
+            `Nova versão criada. ${usage.appliedExamIds.length} prova(s) já aplicada(s) mantêm a versão antiga${pending.length > 0 ? `; ${pending.length} prova(s) ainda não aplicada(s) passaram a usar a nova` : ""}.`,
+          );
+        }
+        setEditingId(null);
+        resetForm();
+        setCreateOpen(false);
+        await loadQuestions();
+        return;
+      }
+
       const { error } = await supabase.from("question_bank").update({
         type: newType,
         difficulty: newDifficulty,
@@ -619,7 +715,7 @@ export default function QuestionsPage() {
         tags,
         embed_url: newEmbed || null,
         content_json: contentJson,
-        parent_id: newType === "case_stem" ? null : (newParentId && newParentId !== "none" ? newParentId : null),
+        parent_id: parentId,
       } as any).eq("id", editingId);
 
       setSaving(false);
@@ -636,6 +732,8 @@ export default function QuestionsPage() {
     }
 
     const contentJson: any = { ...answer.content, question_text: newText.trim(), images: newImages.length > 0 ? newImages : undefined, answer_key: newAnswerKey.trim() || undefined };
+
+    if (!passesValidation(newType, contentJson)) { setSaving(false); return; }
 
     const { error } = await supabase.from("question_bank").insert({
       user_id: userData.user.id,
@@ -664,14 +762,22 @@ export default function QuestionsPage() {
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) { setLoading(false); return; }
 
-    const { data } = await supabase
-      .from("question_bank")
-      .select("id, type, content_json, difficulty, tags, bloom_level, created_at, embed_url, parent_id")
-      .eq("user_id", userData.user.id)
-      .is("deleted_at", null)
-      .order("created_at", { ascending: false });
-
-    const rows = data || [];
+    // O Supabase corta em 1000 linhas: lê página por página para o banco inteiro aparecer
+    let rows: any[] = [];
+    try {
+      rows = await fetchAllRows<any>((from, to) =>
+        supabase
+          .from("question_bank")
+          .select("id, type, content_json, difficulty, tags, bloom_level, created_at, embed_url, parent_id")
+          .eq("user_id", userData.user.id)
+          .is("deleted_at", null)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to),
+      );
+    } catch {
+      toast.error("Não foi possível carregar todas as questões. Recarregue a página.");
+    }
     const titleById = new Map<string, string>();
     for (const q of rows) {
       const cj = q.content_json as any;
@@ -690,8 +796,10 @@ export default function QuestionsPage() {
                   : cj.correct_answer === key,
             }))
           : undefined;
+        // A coluna B vem embaralhada: o par certo de cada item da A é dado por correct_matches
+        const cm = cj?.correct_matches && typeof cj.correct_matches === "object" ? cj.correct_matches : null;
         const matchingPairs = cj?.column_a && cj?.column_b
-          ? cj.column_a.map((left: string, i: number) => ({ left, right: cj.column_b[i] || "" }))
+          ? cj.column_a.map((left: string, i: number) => ({ left, right: cj.column_b[cm && cm[String(i)] != null ? Number(cm[String(i)]) : i] || "" }))
           : undefined;
         return {
           id: q.id,
@@ -718,8 +826,24 @@ export default function QuestionsPage() {
 
   useEffect(() => { loadQuestions(); }, [loadQuestions]);
 
+  // Ao abrir o diálogo de exclusão, descobre em que provas a questão está (e quais já foram aplicadas)
+  useEffect(() => {
+    if (!deleteId) { setDeleteUsage(null); return; }
+    let cancelled = false;
+    setDeleteUsage("loading");
+    getQuestionUsage(deleteId)
+      .then((u) => { if (!cancelled) setDeleteUsage(u); })
+      .catch(() => { if (!cancelled) setDeleteUsage("error"); });
+    return () => { cancelled = true; };
+  }, [deleteId]);
+
   const handleDeleteQuestion = async (id: string) => {
-    await supabase.from("question_bank").update({ deleted_at: new Date().toISOString() }).eq("id", id);
+    const { error } = await supabase.from("question_bank").update({ deleted_at: new Date().toISOString() }).eq("id", id);
+    if (error) {
+      setDeleteId(null);
+      toast.error("Não foi possível mover a questão para a lixeira.");
+      return;
+    }
     setQuestions((prev) => prev.filter((q) => q.id !== id));
     setDeleteId(null);
     toast.success("Questão movida para a lixeira.");
@@ -729,20 +853,28 @@ export default function QuestionsPage() {
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) return;
     // Fetch original content_json
-    const { data: orig } = await supabase.from("question_bank").select("content_json, type, difficulty, tags, bloom_level").eq("id", q.id).single();
-    if (!orig) return;
+    const { data: orig } = await supabase.from("question_bank").select("content_json, type, difficulty, tags, bloom_level, parent_id, embed_url").eq("id", q.id).single();
+    if (!orig) { toast.error("Não foi possível ler a questão original."); return; }
+    // A cópia leva "(cópia)" no início do enunciado para não se confundir com a original
+    const cj: any = { ...((orig.content_json as any) || {}) };
+    if (typeof cj.question_text === "string") cj.question_text = `(cópia) ${cj.question_text}`;
+    else if (typeof cj.title === "string") cj.title = `(cópia) ${cj.title}`;
     const { error } = await supabase.from("question_bank").insert({
       user_id: userData.user.id,
       type: orig.type,
       difficulty: orig.difficulty,
       tags: orig.tags,
       bloom_level: orig.bloom_level,
-      content_json: orig.content_json,
-    });
-    if (!error) {
-      toast.success("Questão duplicada.");
-      loadQuestions();
+      content_json: cj,
+      parent_id: (orig as any).parent_id ?? null,
+      embed_url: (orig as any).embed_url ?? null,
+    } as any);
+    if (error) {
+      toast.error("Não foi possível duplicar a questão.");
+      return;
     }
+    toast.success("Questão duplicada.");
+    loadQuestions();
   };
 
   const handleAISave = async () => {
@@ -1264,13 +1396,40 @@ export default function QuestionsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("questions_delete_title")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("questions_delete_desc")}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t("questions_delete_desc")}
+              {deleteUsage === "loading" && <span className="mt-2 block text-xs">Verificando em quais provas a questão é usada…</span>}
+              {deleteUsage === "error" && <span className="mt-2 block text-xs">Não foi possível verificar em quais provas a questão é usada.</span>}
+              {deleteUsage && typeof deleteUsage === "object" && deleteUsage.examIds.length > 0 && (
+                <span className="mt-2 block rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning-ink">
+                  Esta questão é usada em {deleteUsage.examIds.length} prova(s), {deleteUsage.appliedExamIds.length} já aplicada(s) a alunos.
+                  Ela vai para a lixeira e continua nas provas aplicadas, mas só poderá ser apagada de vez se nenhuma prova iniciada a usar.
+                </span>
+              )}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
             <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => deleteId && handleDeleteQuestion(deleteId)}>
               {t("questions_delete")}
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Nova versão de questão já aplicada */}
+      <AlertDialog open={!!versionPrompt} onOpenChange={(open) => { if (!open && versionPrompt) { versionPrompt.resolve(false); setVersionPrompt(null); } }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Esta questão já foi aplicada</AlertDialogTitle>
+            <AlertDialogDescription>
+              Ela está em {versionPrompt?.total} prova(s), {versionPrompt?.applied} já iniciada(s) por alunos. Para não alterar as notas da prova aplicada,
+              será criada uma nova versão com as suas mudanças. As provas ainda não aplicadas passam a usar a nova versão; a versão antiga sai do banco e continua nas provas aplicadas.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => { versionPrompt?.resolve(false); setVersionPrompt(null); }}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { versionPrompt?.resolve(true); }}>Criar nova versão</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

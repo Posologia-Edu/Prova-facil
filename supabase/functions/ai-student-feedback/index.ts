@@ -75,7 +75,29 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: "Session not found" }), { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    const sessionData = sessions || [];
+    // O feedback descreve erros e acertos: só sai depois que o professor liberou os comentários da prova
+    // (o professor dono da publicação continua podendo gerar).
+    let sessionData = sessions || [];
+    if (sessionData.length > 0) {
+      const pubIds = [...new Set(sessionData.map((s: any) => s.publication_id).filter(Boolean))];
+      const { data: pubRows } = await supabase
+        .from("exam_publications")
+        .select("id, user_id, release_comments")
+        .in("id", pubIds as string[]);
+      const releasedPubs = new Set(
+        (pubRows || [])
+          .filter((p: any) => p.release_comments === true || (user && p.user_id === user.id))
+          .map((p: any) => p.id),
+      );
+      const allowed = sessionData.filter((s: any) => releasedPubs.has(s.publication_id));
+      if (allowed.length === 0) {
+        return new Response(
+          JSON.stringify({ error: "O professor ainda não liberou os comentários desta prova. O feedback fica disponível depois da liberação." }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+      sessionData = allowed;
+    }
     let answersInfo: string[] = [];
 
     for (const sess of sessionData.slice(0, 5)) {
@@ -89,7 +111,7 @@ serve(async (req) => {
       const pending = answerList.filter(a => a.is_correct === null);
       answersInfo.push(`Sessão ${sess.id.slice(0, 8)} (${sess.status}): ${wrong.length} erros, ${pending.length} pendentes de correção em ${answerList.length} questões. Nota atual: ${sess.total_score ?? 0}/${sess.max_score ?? "a definir"}. Respostas: ${answerList.slice(0, 6).map((a: any, idx: number) => {
         const content = a.question_bank?.content_json || {};
-        const statement = String(content.statement || content.title || `Questão ${idx + 1}`).slice(0, 220);
+        const statement = String(content.question_text || content.statement || content.title || `Questão ${idx + 1}`).slice(0, 220);
         const answer = String(a.answer_text || a.answer_json?.selected || "Sem resposta").slice(0, 220);
         return `Q${idx + 1}: ${statement} | resposta: ${answer}`;
       }).join(" || ")}`);

@@ -28,6 +28,9 @@ import {
   Shield,
   MessageSquareQuote,
   ArrowLeft,
+  Lock,
+  Ban,
+  Scale,
 } from "lucide-react";
 import ModuleHelpGuide from "@/components/ModuleHelpGuide";
 import { Button } from "@/components/ui/button";
@@ -73,6 +76,15 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { useLanguage } from "@/i18n/LanguageContext";
 import type { Json } from "@/integrations/supabase/types";
 import { computeExamStatus, examStatusConfig } from "@/lib/exam-status";
+import { checkExamForPublish, splitPoints, validateQuestion, mcAlternatives, hasErrors, type QuestionIssue } from "@/lib/question-validation";
+import { fetchAllRows, chunk } from "@/lib/paginate";
+import { parseTeacherScore, saveTeacherReview, recalcSessionTotalDb } from "@/lib/exam-review";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+
+const REGRADE_URL = `https://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/exam-regrade`;
 
 // Types
 interface BankQuestion {
@@ -188,6 +200,18 @@ export default function ExamEditorPage() {
   const [feedbackMode, setFeedbackMode] = useState(false);
   const [shownKeys, setShownKeys] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
+  // Total da prova (D7) e trava depois que alunos abriram a prova (D6)
+  const [totalTarget, setTotalTarget] = useState("10");
+  const [headerExtra, setHeaderExtra] = useState<Record<string, any>>({});
+  const [lockedBy, setLockedBy] = useState(0);
+  const locked = lockedBy > 0;
+  const [overrides, setOverrides] = useState<Record<string, { mode: string; correct_letters: string[] | null; note: string | null }>>({});
+  const [adjustQ, setAdjustQ] = useState<ExamQuestion | null>(null);
+  const [adjustMode, setAdjustMode] = useState<"annul" | "set_correct">("set_correct");
+  const [adjustLetters, setAdjustLetters] = useState<string[]>([]);
+  const [adjustNote, setAdjustNote] = useState("");
+  const [adjusting, setAdjusting] = useState(false);
+  const [deletePubOpen, setDeletePubOpen] = useState(false);
 
   // Config state
   const [institution, setInstitution] = useState("");
@@ -252,6 +276,11 @@ export default function ExamEditorPage() {
   const [createDifficulty, setCreateDifficulty] = useState("medium");
   const [createTags, setCreateTags] = useState("");
   const [createBloom, setCreateBloom] = useState("understanding");
+  const [createOptions, setCreateOptions] = useState<string[]>(["", "", "", ""]);
+  const [createCorrectIdx, setCreateCorrectIdx] = useState<number | null>(null);
+  const [createTF, setCreateTF] = useState("true");
+  const [createExpected, setCreateExpected] = useState("");
+  const [createPairs, setCreatePairs] = useState<{ left: string; right: string }[]>([{ left: "", right: "" }, { left: "", right: "" }]);
 
   // AI generator
   const [aiOpen, setAiOpen] = useState(false);
@@ -264,6 +293,20 @@ export default function ExamEditorPage() {
   const totalPoints = questions.reduce((s, q) => s + q.points, 0);
   const formatPoints = (n: number) => n.toFixed(2).replace(".", ",");
   const hasSections = questions.some((q) => q.section);
+  const targetNumber = (() => {
+    const n = Number(String(totalTarget).replace(",", "."));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  })();
+  // Conferência ao vivo: o que impede publicar (questão sem gabarito, pontos que não somam o total...)
+  const examCheck = useMemo(
+    () => checkExamForPublish(questions.map((q) => ({ title: q.title, type: q.type, points: q.points, content_json: q.content_json })), targetNumber),
+    [questions, targetNumber]
+  );
+  const issuesByNumber = useMemo(() => {
+    const m = new Map<number, QuestionIssue[]>();
+    examCheck.perQuestion.forEach((pq) => m.set(pq.number, pq.issues));
+    return m;
+  }, [examCheck]);
 
   // Agrupa por seção, na ordem em que aparecem; questões sem seção ficam num grupo sem nome
   const questionGroups = useMemo(() => {
@@ -334,8 +377,10 @@ export default function ExamEditorPage() {
         setExamTitle(exam.title);
         setExamStatus(exam.status);
         setClassId(exam.class_id || null);
+        if ((exam as any).total_points != null) setTotalTarget(String((exam as any).total_points));
         const hc = exam.header_config_json as any;
         if (hc) {
+          setHeaderExtra(hc);
           setInstitution(hc.institution || "");
           setProfessor(hc.professor || "");
           setShowPreInstructions(!!hc.preInstructions);
@@ -384,12 +429,24 @@ export default function ExamEditorPage() {
               questionId: eq.question_id,
               title: cj?.question_text || cj?.title || "Questão",
               type: bq?.type || "multiple_choice",
-              points: Number(eq.points) || 0.6,
+              points: eq.points != null ? Number(eq.points) : 0.6,
               section: eq.section_name || null,
               content_json: cj,
             };
           })
         );
+      }
+
+      // Quantos alunos já abriram esta prova (em qualquer publicação): se houver, questões e pontos ficam travados
+      const { data: pubIds } = await supabase.from("exam_publications").select("id").eq("exam_id", examId);
+      if (pubIds && pubIds.length > 0) {
+        const { count } = await supabase
+          .from("exam_sessions")
+          .select("id", { count: "exact", head: true })
+          .in("publication_id", pubIds.map((x) => x.id));
+        setLockedBy(count || 0);
+      } else {
+        setLockedBy(0);
       }
 
       setLoading(false);
@@ -420,15 +477,24 @@ export default function ExamEditorPage() {
       const { data: user } = await supabase.auth.getUser();
       if (!user.user) return;
 
-      const { data } = await supabase
-        .from("question_bank")
-        .select("id, type, content_json, difficulty, tags")
-        .eq("user_id", user.user.id)
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false });
+      let data: any[] = [];
+      try {
+        data = await fetchAllRows((from, to) =>
+          supabase
+            .from("question_bank")
+            .select("id, type, content_json, difficulty, tags")
+            .eq("user_id", user.user!.id)
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .order("id")
+            .range(from, to)
+        );
+      } catch {
+        toast.error("Não foi possível carregar o banco de questões.");
+      }
 
       setBankQuestions(
-        (data || []).map((q) => {
+        data.map((q) => {
           const cj = q.content_json as any;
           return {
             id: q.id,
@@ -480,6 +546,16 @@ export default function ExamEditorPage() {
     loadPublication();
   }, [examId]);
 
+  const loadOverrides = async (pubId: string) => {
+    const { data } = await supabase
+      .from("exam_question_overrides" as any)
+      .select("question_id, mode, correct_letters, note")
+      .eq("publication_id", pubId);
+    const map: Record<string, { mode: string; correct_letters: string[] | null; note: string | null }> = {};
+    for (const o of (data as any[]) || []) map[o.question_id] = { mode: o.mode, correct_letters: o.correct_letters, note: o.note };
+    setOverrides(map);
+  };
+
   const loadSessionsForExam = async (pubId: string) => {
     const { data } = await supabase
       .from("exam_sessions")
@@ -487,44 +563,39 @@ export default function ExamEditorPage() {
       .eq("publication_id", pubId)
       .order("created_at", { ascending: false });
     setSessions((data as SessionRow[]) || []);
+    loadOverrides(pubId);
 
     if (data && data.length > 0) {
       const sessionIds = data.map((s: any) => s.id);
       const allAnswers: AnswerRow[] = [];
-      for (let i = 0; i < sessionIds.length; i += 50) {
-        const batch = sessionIds.slice(i, i + 50);
-        const { data: ansData } = await supabase
-          .from("student_answers")
-          .select("*, question_bank(type, content_json)")
-          .in("session_id", batch)
-          .order("created_at");
-        if (ansData) allAnswers.push(...(ansData as unknown as AnswerRow[]));
+      try {
+        for (const batch of chunk(sessionIds, 20)) {
+          const rows = await fetchAllRows<any>((from, to) =>
+            supabase
+              .from("student_answers")
+              .select("*, question_bank(type, content_json)")
+              .in("session_id", batch)
+              .order("created_at")
+              .order("id")
+              .range(from, to)
+          );
+          allAnswers.push(...(rows as unknown as AnswerRow[]));
+        }
+      } catch {
+        toast.error("Não foi possível carregar todas as respostas; as estatísticas podem estar incompletas.");
       }
       setStatsAnswers(allAnswers);
     }
   };
 
   const recalcSessionTotal = async (sessionId: string) => {
-    const { data } = await supabase
-      .from("student_answers")
-      .select("teacher_score, ai_score, points_earned, max_points")
-      .eq("session_id", sessionId);
-    if (!data) return;
-    const total = data.reduce(
-      (s: number, a: any) => s + (Number(a.teacher_score ?? a.ai_score ?? a.points_earned) || 0),
-      0
-    );
-    const max = data.reduce((s: number, a: any) => s + (Number(a.max_points) || 0), 0);
-    await supabase
-      .from("exam_sessions")
-      .update({ total_score: Number(total.toFixed(2)), max_score: Number(max.toFixed(2)) })
-      .eq("id", sessionId);
+    const result = await recalcSessionTotalDb(sessionId);
+    if ("error" in result) {
+      toast.error("Nota salva, mas o total do aluno não foi atualizado: " + result.error);
+      return;
+    }
     setSessions((prev: any) =>
-      prev.map((s: any) =>
-        s.id === sessionId
-          ? { ...s, total_score: Number(total.toFixed(2)), max_score: Number(max.toFixed(2)) }
-          : s
-      )
+      prev.map((s: any) => (s.id === sessionId ? { ...s, total_score: result.total, max_score: result.max } : s))
     );
   };
 
@@ -543,9 +614,16 @@ export default function ExamEditorPage() {
 
   const handlePublish = async () => {
     if (!examId) return;
+    if (examCheck.errors.length > 0) {
+      toast.error("A prova ainda tem pendências. Veja a lista acima do botão de publicar.");
+      return;
+    }
     setPublishing(true);
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) { toast.error("Faça login primeiro."); setPublishing(false); return; }
+
+    // grava o total-alvo junto, para a conferência valer também em outras telas
+    if (targetNumber != null) await supabase.from("exams").update({ total_points: targetNumber } as any).eq("id", examId);
 
     const { data, error } = await supabase
       .from("exam_publications")
@@ -566,6 +644,22 @@ export default function ExamEditorPage() {
     toast.success("Prova publicada com sucesso!");
   };
 
+  // Apaga a aplicação (publicação) e tudo que os alunos fizeram nela. Serve para limpar um teste do próprio professor.
+  const handleDeletePublication = async () => {
+    if (!publication) return;
+    const { error } = await supabase.from("exam_publications").delete().eq("id", publication.id);
+    setDeletePubOpen(false);
+    if (error) { toast.error("Não foi possível apagar a aplicação: " + error.message); return; }
+    setPublication(null);
+    setSessions([]);
+    setStatsAnswers([]);
+    setSelectedSession(null);
+    setSelectedAnswers([]);
+    setOverrides({});
+    setLockedBy(0);
+    toast.success("Aplicação apagada. A prova voltou a ser editável.");
+  };
+
   const openReview = (answer: AnswerRow) => {
     setReviewAnswer(answer);
     setTeacherScore(String(answer.teacher_score ?? answer.ai_score ?? ""));
@@ -576,14 +670,10 @@ export default function ExamEditorPage() {
 
   const saveReview = async () => {
     if (!reviewAnswer) return;
-    await supabase
-      .from("student_answers")
-      .update({
-        teacher_score: parseFloat(teacherScore) || 0,
-        teacher_feedback: teacherFeedback,
-        grading_status: "reviewed",
-      })
-      .eq("id", reviewAnswer.id);
+    const parsed = parseTeacherScore(teacherScore, Number(reviewAnswer.max_points) || 1);
+    if (!parsed.ok) { toast.error(parsed.error); return; }
+    const err = await saveTeacherReview(reviewAnswer.id, parsed.value, teacherFeedback);
+    if (err) { toast.error("Não foi possível salvar a avaliação: " + err); return; }
     toast.success("Avaliação salva.");
     setReviewOpen(false);
     if (selectedSession) {
@@ -592,29 +682,104 @@ export default function ExamEditorPage() {
     }
   };
 
-  const handleAISuggestScore = async (score: number, feedback: string) => {
-    const cleanFeedback = feedback.substring(0, 300);
+  // A sugestão do tutor só preenche o formulário: quem grava a nota é o professor, em "Salvar nota".
+  const handleAISuggestScore = (score: number, feedback: string) => {
     setTeacherScore(String(score));
-    setTeacherFeedback(cleanFeedback);
+    setTeacherFeedback(feedback);
     setReviewTab("review");
-    if (!reviewAnswer) return;
-    const { error } = await supabase
-      .from("student_answers")
-      .update({ teacher_score: score, teacher_feedback: cleanFeedback, grading_status: "reviewed" })
-      .eq("id", reviewAnswer.id);
-    if (error) {
-      toast.error("Nota aplicada, mas não foi possível salvar: " + error.message);
-      return;
-    }
-    setReviewAnswer({ ...reviewAnswer, teacher_score: score, teacher_feedback: cleanFeedback } as AnswerRow);
-    if (selectedSession) {
-      await loadStudentAnswers(selectedSession);
-      await recalcSessionTotal(selectedSession);
-    }
-    toast.success(`Nota ${score}/${Number(reviewAnswer.max_points)} aplicada e salva.`);
+    toast.info("Nota sugerida preenchida. Confira e clique em Salvar nota.");
   };
 
+  // Aceita de uma vez as notas que a IA deu às respostas escritas do aluno selecionado
+  const approveAiScores = async () => {
+    if (!selectedSession) return;
+    const pending = selectedAnswers.filter((a) => a.grading_status === "ai_graded" && a.ai_score != null);
+    if (pending.length === 0) return;
+    let failed = 0;
+    for (const a of pending) {
+      const err = await saveTeacherReview(a.id, Number(a.ai_score), a.teacher_feedback || "");
+      if (err) failed++;
+    }
+    await loadStudentAnswers(selectedSession);
+    await recalcSessionTotal(selectedSession);
+    if (failed > 0) toast.error(`${failed} nota(s) não foram salvas.`);
+    else toast.success(`${pending.length} nota(s) da IA confirmadas.`);
+  };
 
+  // ----- Ajustes de gabarito (anular / trocar a resposta correta) -----
+  const openAdjust = (q: ExamQuestion) => {
+    const current = overrides[q.questionId];
+    setAdjustQ(q);
+    setAdjustMode(current?.mode === "annul" ? "annul" : "set_correct");
+    setAdjustLetters(current?.correct_letters || []);
+    setAdjustNote(current?.note || "");
+  };
+
+  const callRegrade = async (body: Record<string, unknown>) => {
+    const { data: auth } = await supabase.auth.getSession();
+    const res = await fetch(REGRADE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(auth.session?.access_token ? { Authorization: `Bearer ${auth.session.access_token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || "Falha ao recalcular as notas.");
+    return data as { updatedSessions?: number; updatedAnswers?: number; failed?: number };
+  };
+
+  const reloadAfterRegrade = async () => {
+    if (publication) await loadSessionsForExam(publication.id);
+    if (selectedSession) await loadStudentAnswers(selectedSession);
+  };
+
+  const applyAdjust = async () => {
+    if (!adjustQ || !publication) return;
+    if (adjustMode === "set_correct" && adjustLetters.length === 0) { toast.error("Marque ao menos uma resposta correta."); return; }
+    setAdjusting(true);
+    try {
+      const r = await callRegrade({
+        action: "set-override",
+        publicationId: publication.id,
+        questionId: adjustQ.questionId,
+        mode: adjustMode,
+        correctLetters: adjustMode === "set_correct" ? adjustLetters : undefined,
+        note: adjustNote.trim() || undefined,
+      });
+      if (r.failed) toast.warning(`Ajuste salvo, mas ${r.failed} nota(s) não puderam ser recalculadas. Tente recalcular de novo.`);
+      else toast.success(`Ajuste aplicado: ${r.updatedSessions ?? 0} prova(s) recalculada(s).`);
+      setAdjustQ(null);
+      await reloadAfterRegrade();
+    } catch (e: any) {
+      toast.error(e.message || "Falha ao aplicar o ajuste.");
+    }
+    setAdjusting(false);
+  };
+
+  const removeAdjust = async () => {
+    if (!adjustQ || !publication) return;
+    setAdjusting(true);
+    try {
+      await callRegrade({ action: "remove-override", publicationId: publication.id, questionId: adjustQ.questionId });
+      toast.success("Ajuste removido e notas recalculadas.");
+      setAdjustQ(null);
+      await reloadAfterRegrade();
+    } catch (e: any) {
+      toast.error(e.message || "Falha ao remover o ajuste.");
+    }
+    setAdjusting(false);
+  };
+
+  const recalcAll = async () => {
+    if (!publication) return;
+    try {
+      const r = await callRegrade({ action: "recalculate", publicationId: publication.id });
+      if (r.failed) toast.warning(`${r.failed} nota(s) não puderam ser recalculadas.`);
+      else toast.success(`Notas recalculadas em ${r.updatedSessions ?? 0} prova(s).`);
+      await reloadAfterRegrade();
+    } catch (e: any) {
+      toast.error(e.message || "Falha ao recalcular.");
+    }
+  };
 
   const finishedSessions = sessions.filter(s => s.status === "submitted" || s.status === "graded" || s.status === "finished");
   const avgScore = finishedSessions.length > 0
@@ -689,13 +854,17 @@ export default function ExamEditorPage() {
     }
   };
 
+  const lockedMessage = "Esta prova já foi iniciada por alunos: questões e pontos estão travados. Para corrigir um gabarito, use Correção › Ajustes de gabarito.";
+  const friendlyDbError = (message?: string) => (message && message.includes("exam_locked") ? lockedMessage : message || "Erro inesperado.");
+
   const addSelectedQuestions = async () => {
     if (!examId) return;
+    if (locked) { toast.error(lockedMessage); return; }
     const toAdd = bankQuestions.filter((q) => selectedBankIds.has(q.id));
     const startPos = questions.length;
     const inserts = toAdd.map((q, i) => ({ exam_id: examId, question_id: q.id, position: startPos + i, points: 0.6 }));
     const { data, error } = await supabase.from("exam_questions").insert(inserts).select("id, question_id, position, points");
-    if (error) { toast.error("Erro ao adicionar questões."); return; }
+    if (error) { toast.error("Erro ao adicionar questões: " + friendlyDbError(error.message)); return; }
     const newQuestions: ExamQuestion[] = (data || []).map((eq) => {
       const bq = bankQuestions.find((b) => b.id === eq.question_id);
       return { id: eq.id, questionId: eq.question_id, title: bq?.title || "Questão", type: bq?.type || "multiple_choice", points: Number(eq.points) || 0.6, content_json: bq?.content_json };
@@ -703,59 +872,159 @@ export default function ExamEditorPage() {
     setQuestions((prev) => [...prev, ...newQuestions]);
     setSelectedBankIds(new Set());
     setPickerOpen(false);
-    toast.success(`${toAdd.length} questão(ões) adicionada(s).`);
+    toast.success(`${toAdd.length} questão(ões) adicionada(s). Confira o total de pontos.`);
+  };
+
+  const resetCreateForm = () => {
+    setCreateTitle("");
+    setCreateTags("");
+    setCreateOptions(["", "", "", ""]);
+    setCreateCorrectIdx(null);
+    setCreateTF("true");
+    setCreateExpected("");
+    setCreatePairs([{ left: "", right: "" }, { left: "", right: "" }]);
+  };
+
+  // Monta o conteúdo no mesmo formato do banco de questões (options{a,b..} + correct_answer; associação com coluna B embaralhada)
+  const buildCreateContent = (): { content?: Record<string, any>; error?: string } => {
+    const out: Record<string, any> = { question_text: createTitle.trim() };
+    if (createType === "multiple_choice") {
+      const filled = createOptions.map((t, i) => ({ t: t.trim(), i })).filter((o) => o.t);
+      if (filled.length < 2) return { error: "Preencha pelo menos duas alternativas." };
+      if (createCorrectIdx == null || !createOptions[createCorrectIdx]?.trim()) return { error: "Marque qual alternativa é a correta." };
+      const options: Record<string, string> = {};
+      let correct = "a";
+      filled.forEach((o, n) => {
+        const key = String.fromCharCode(97 + n);
+        options[key] = o.t;
+        if (o.i === createCorrectIdx) correct = key;
+      });
+      out.options = options;
+      out.correct_answer = correct;
+    } else if (createType === "true_false") {
+      out.options = { a: "Verdadeiro", b: "Falso" };
+      out.correct_answer = createTF;
+    } else if (createType === "open_ended") {
+      if (!createExpected.trim()) return { error: "Informe a resposta esperada: a IA e você corrigem por ela." };
+      out.expected_answer = createExpected.trim();
+    } else if (createType === "matching") {
+      const pairs = createPairs.filter((x) => x.left.trim() && x.right.trim());
+      if (pairs.length < 2) return { error: "Informe pelo menos dois pares completos." };
+      const order = pairs.map((_, i) => i);
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      out.column_a = pairs.map((x) => x.left.trim());
+      out.column_b = order.map((i) => pairs[i].right.trim());
+      out.correct_matches = Object.fromEntries(pairs.map((_, i) => [String(i), order.indexOf(i)]));
+    }
+    return { content: out };
   };
 
   const handleCreateQuestion = async () => {
+    if (locked) { toast.error(lockedMessage); return; }
     if (!createTitle.trim()) { toast.error("Digite o enunciado da questão."); return; }
+    const built = buildCreateContent();
+    if (built.error || !built.content) { toast.error(built.error || "Dados inválidos."); return; }
+    const found = validateQuestion(createType, built.content);
+    if (hasErrors(found)) { toast.error(found.find((i) => i.severity === "error")!.message); return; }
     const { data: user } = await supabase.auth.getUser();
     if (!user.user || !examId) return;
-    const contentJson: any = { question_text: createTitle };
+    const contentJson = built.content;
     const tags = createTags.split(",").map((t) => t.trim()).filter(Boolean);
     const { data: newQ, error: qErr } = await supabase.from("question_bank").insert({ user_id: user.user.id, type: createType, difficulty: createDifficulty, bloom_level: createBloom, tags, content_json: contentJson }).select("id").single();
     if (qErr || !newQ) { toast.error("Erro ao criar questão."); return; }
     const pos = questions.length;
     const { data: eqData, error: eqErr } = await supabase.from("exam_questions").insert({ exam_id: examId, question_id: newQ.id, position: pos, points: 0.6 }).select("id").single();
-    if (eqErr) { toast.error("Erro ao adicionar à prova."); return; }
-    setQuestions((prev) => [...prev, { id: eqData!.id, questionId: newQ.id, title: createTitle, type: createType, points: 0.6, content_json: contentJson }]);
-    setBankQuestions((prev) => [{ id: newQ.id, type: createType, title: createTitle, difficulty: createDifficulty, tags, content_json: contentJson }, ...prev]);
+    if (eqErr) { toast.error("A questão foi criada no banco, mas não entrou na prova: " + friendlyDbError(eqErr.message)); return; }
+    setQuestions((prev) => [...prev, { id: eqData!.id, questionId: newQ.id, title: createTitle.trim(), type: createType, points: 0.6, content_json: contentJson }]);
+    setBankQuestions((prev) => [{ id: newQ.id, type: createType, title: createTitle.trim(), difficulty: createDifficulty, tags, content_json: contentJson }, ...prev]);
     setCreateOpen(false);
-    setCreateTitle("");
-    setCreateTags("");
+    resetCreateForm();
     toast.success("Questão criada e adicionada à prova.");
   };
 
+  // O gerador já gravou as questões no banco e devolve o id de cada uma: aqui só entram na prova (gravar de novo duplicava tudo).
   const handleAISave = async (generated: GeneratedQuestion[]) => {
-    const { data: user } = await supabase.auth.getUser();
-    if (!user.user || !examId) return;
-    for (const g of generated) {
-      const contentJson: any = { question_text: g.question_text, options: g.options, correct_answer: g.correct_answer, explanation: g.explanation, expected_answer: g.expected_answer, column_a: g.column_a, column_b: g.column_b, correct_matches: g.correct_matches };
-      const { data: newQ } = await supabase.from("question_bank").insert({ user_id: user.user.id, type: g.type, difficulty: g.difficulty, bloom_level: g.bloom_level, tags: g.tags || [], content_json: contentJson }).select("id").single();
-      if (newQ) {
-        const pos = questions.length;
-        const { data: eqData } = await supabase.from("exam_questions").insert({ exam_id: examId, question_id: newQ.id, position: pos, points: 0.6 }).select("id").single();
-        if (eqData) setQuestions((prev) => [...prev, { id: eqData.id, questionId: newQ.id, title: g.question_text, type: g.type, points: 0.6, content_json: contentJson }]);
-      }
+    const ids = generated.map((g) => g.id).filter((x): x is string => !!x);
+    if (ids.length === 0 || !examId) return;
+    if (locked) {
+      toast.error("As questões ficaram no banco, mas " + lockedMessage.charAt(0).toLowerCase() + lockedMessage.slice(1));
+      return;
     }
-    toast.success(`${generated.length} questão(ões) gerada(s) e adicionada(s).`);
+    const { data: rows, error: readErr } = await supabase.from("question_bank").select("id, type, content_json, difficulty, tags").in("id", ids);
+    if (readErr || !rows) { toast.error("As questões foram salvas no banco, mas não foi possível ler para a prova."); return; }
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    let added = 0;
+    let failed = 0;
+    let pos = questions.length;
+    for (const id of ids) {
+      const r = byId.get(id);
+      if (!r) { failed++; continue; }
+      const cj = r.content_json as any;
+      const { data: eqData, error: eqErr } = await supabase.from("exam_questions").insert({ exam_id: examId, question_id: id, position: pos, points: 0.6 }).select("id").single();
+      if (eqErr || !eqData) { failed++; continue; }
+      pos++;
+      added++;
+      const title = cj?.question_text || cj?.title || "Questão";
+      setQuestions((prev) => [...prev, { id: eqData.id, questionId: id, title, type: r.type, points: 0.6, content_json: cj }]);
+      setBankQuestions((prev) => [{ id, type: r.type, title, difficulty: r.difficulty, tags: r.tags || [], content_json: cj }, ...prev]);
+    }
+    if (failed > 0) toast.warning(`${added} questão(ões) adicionada(s) à prova; ${failed} ficaram só no banco.`);
+    else toast.success(`${added} questão(ões) gerada(s) e adicionada(s). Confira o total de pontos.`);
   };
 
   const removeQuestion = async (id: string) => {
-    await supabase.from("exam_questions").delete().eq("id", id);
+    if (locked) { toast.error(lockedMessage); return; }
+    const { error } = await supabase.from("exam_questions").delete().eq("id", id);
+    if (error) { toast.error("Não foi possível remover: " + friendlyDbError(error.message)); return; }
     setQuestions((prev) => prev.filter((q) => q.id !== id));
   };
 
-  const updatePoints = async (id: string, pts: number) => {
-    setQuestions((prev) => prev.map((q) => (q.id === id ? { ...q, points: pts } : q)));
-    await supabase.from("exam_questions").update({ points: pts }).eq("id", id);
+  // Pontos só mudam ao sair do campo; vazio, zero ou negativo voltam ao valor anterior (antes viravam 0 e a questão sumia da nota)
+  const commitPoints = async (q: ExamQuestion, raw: string) => {
+    if (locked) { toast.error(lockedMessage); return; }
+    const value = Number(String(raw).replace(",", "."));
+    if (!Number.isFinite(value) || value <= 0) {
+      toast.error("Os pontos precisam ser maiores que zero.");
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x } : x)));
+      return;
+    }
+    const rounded = Math.round(value * 100) / 100;
+    if (rounded === q.points) return;
+    const { error } = await supabase.from("exam_questions").update({ points: rounded }).eq("id", q.id);
+    if (error) { toast.error("Não foi possível salvar os pontos: " + friendlyDbError(error.message)); return; }
+    setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, points: rounded } : x)));
+  };
+
+  // Reparte o total da prova igualmente entre as questões que valem nota
+  const distributePoints = async () => {
+    if (locked) { toast.error(lockedMessage); return; }
+    if (targetNumber == null) { toast.error("Informe o total da prova."); return; }
+    const answerable = questions.filter((q) => q.type !== "case_stem");
+    if (answerable.length === 0) return;
+    const parts = splitPoints(targetNumber, answerable.length);
+    let failed = 0;
+    for (let i = 0; i < answerable.length; i++) {
+      const { error } = await supabase.from("exam_questions").update({ points: parts[i] }).eq("id", answerable[i].id);
+      if (error) failed++;
+    }
+    const byId = new Map(answerable.map((q, i) => [q.id, parts[i]]));
+    setQuestions((prev) => prev.map((q) => (byId.has(q.id) ? { ...q, points: failed ? q.points : byId.get(q.id)! } : q)));
+    if (failed) toast.error("Alguns pontos não foram salvos. Recarregue a página e confira.");
+    else toast.success("Pontos distribuídos.");
   };
 
   const handleSave = async () => {
     if (!examId) return;
-    await supabase.from("exams").update({
+    const { error } = await supabase.from("exams").update({
       title: examTitle,
       class_id: classId,
+      total_points: targetNumber,
+      // preserva o que outras telas gravam no cabeçalho (data, instruções do compositor) e troca só o que esta tela edita
       header_config_json: {
+        ...headerExtra,
         institution,
         professor,
         preInstructions: showPreInstructions ? preInstructions : "",
@@ -772,7 +1041,8 @@ export default function ExamEditorPage() {
         watermark: proctoringWatermark,
         maxViolations: parseInt(proctoringMaxViolations) || 3,
       },
-    }).eq("id", examId);
+    } as any).eq("id", examId);
+    if (error) { toast.error("Não foi possível salvar a prova: " + error.message); return; }
     toast.success("Prova salva com sucesso!");
   };
 
@@ -780,12 +1050,28 @@ export default function ExamEditorPage() {
     if (!examId) return;
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) return;
-    const { data } = await supabase.from("exams").insert({ user_id: user.user.id, title: `${examTitle} (cópia)`, status: "draft" }).select("id").single();
-    if (!data) { toast.error("Erro ao duplicar."); return; }
+    const { data: original } = await supabase.from("exams").select("header_config_json, layout_config_json, proctoring_config, class_id, total_points").eq("id", examId).single();
+    const { data, error } = await supabase.from("exams").insert({
+      user_id: user.user.id,
+      title: `${examTitle} (cópia)`,
+      status: "draft",
+      header_config_json: (original as any)?.header_config_json ?? null,
+      layout_config_json: (original as any)?.layout_config_json ?? null,
+      proctoring_config: (original as any)?.proctoring_config ?? {},
+      class_id: (original as any)?.class_id ?? null,
+      total_points: (original as any)?.total_points ?? null,
+    } as any).select("id").single();
+    if (error || !data) { toast.error("Erro ao duplicar a prova."); return; }
     if (questions.length > 0) {
-      await supabase.from("exam_questions").insert(questions.map((q, i) => ({ exam_id: data.id, question_id: q.questionId, position: i, points: q.points, section_name: q.section || null })));
+      const { error: qErr } = await supabase.from("exam_questions").insert(questions.map((q, i) => ({ exam_id: data.id, question_id: q.questionId, position: i, points: q.points, section_name: q.section || null })));
+      if (qErr) {
+        await supabase.from("exams").delete().eq("id", data.id);
+        toast.error("Não foi possível copiar as questões; a cópia foi desfeita.");
+        return;
+      }
     }
     toast.success("Prova duplicada com sucesso!");
+    navigate(`/exams/${data.id}/edit`);
   };
 
   // Auto-compute effective status using shared utility
@@ -901,7 +1187,7 @@ export default function ExamEditorPage() {
               </Button>
               <DropdownMenu open={addMenuOpen} onOpenChange={setAddMenuOpen}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm"><ListPlus className="h-4 w-4" />Adicionar do banco<ChevronDown className="h-3.5 w-3.5" /></Button>
+                  <Button variant="outline" size="sm" disabled={locked}><ListPlus className="h-4 w-4" />Adicionar do banco<ChevronDown className="h-3.5 w-3.5" /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onClick={() => { setAddMenuOpen(false); setPickerMode("single"); setSelectedBankIds(new Set()); setPickerOpen(true); }}>Questão simples</DropdownMenuItem>
@@ -910,17 +1196,49 @@ export default function ExamEditorPage() {
               </DropdownMenu>
               <DropdownMenu open={createMenuOpen} onOpenChange={setCreateMenuOpen}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm"><Plus className="h-4 w-4" />Criar questão<ChevronDown className="h-3.5 w-3.5" /></Button>
+                  <Button variant="outline" size="sm" disabled={locked}><Plus className="h-4 w-4" />Criar questão<ChevronDown className="h-3.5 w-3.5" /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {createQuestionTypes.map((qt) => (
-                    <DropdownMenuItem key={qt.value} onClick={() => { setCreateMenuOpen(false); setCreateType(qt.value); setCreateTitle(""); setCreateTags(""); setCreateDifficulty("medium"); setCreateBloom("understanding"); setCreateOpen(true); }}>{qt.label}</DropdownMenuItem>
+                    <DropdownMenuItem key={qt.value} onClick={() => { setCreateMenuOpen(false); setCreateType(qt.value); resetCreateForm(); setCreateDifficulty("medium"); setCreateBloom("understanding"); setCreateOpen(true); }}>{qt.label}</DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button size="sm" onClick={() => setAiOpen(true)}><Sparkles className="h-4 w-4" />Gerar com IA</Button>
+              <Button size="sm" disabled={locked} onClick={() => setAiOpen(true)}><Sparkles className="h-4 w-4" />Gerar com IA</Button>
             </div>
           </div>
+
+          {locked && (
+            <div className="flex items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm text-warning-ink">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>{lockedBy} {lockedBy === 1 ? "aluno já abriu" : "alunos já abriram"} esta prova.</strong> As questões e os pontos estão travados para não mudar notas já geradas.
+                Para corrigir um gabarito, use <strong>Correção › Ajustes de gabarito</strong>. Se foi só um teste seu, apague a aplicação na aba Aplicação.
+              </span>
+            </div>
+          )}
+
+          <Card className="flex flex-wrap items-end gap-4 p-4">
+            <div className="space-y-1.5">
+              <Label className="flex items-center gap-1.5"><Scale className="h-3.5 w-3.5" />Total da prova (pontos)</Label>
+              <Input
+                type="number"
+                min={0.01}
+                step="0.5"
+                value={totalTarget}
+                onChange={(e) => setTotalTarget(e.target.value)}
+                disabled={locked}
+                className="h-9 w-32 font-mono"
+              />
+            </div>
+            <Button variant="outline" size="sm" onClick={distributePoints} disabled={locked || questions.length === 0 || targetNumber == null}>
+              Distribuir pesos igualmente
+            </Button>
+            <p className={`text-xs ${examCheck.totalMismatch ? "text-destructive" : "text-muted-foreground"}`}>
+              Soma atual: <span className="font-mono">{formatPoints(totalPoints)}</span>
+              {examCheck.totalMismatch ? " — diferente do total; ajuste antes de publicar." : targetNumber != null ? " — confere com o total." : ""}
+            </p>
+          </Card>
 
           {questions.length === 0 ? (
             <Card className="py-16 text-center">
@@ -951,13 +1269,20 @@ export default function ExamEditorPage() {
                                 {typeIcons[q.type]}
                                 <span>{typeLabels[q.type] || q.type}</span>
                               </div>
+                              {(issuesByNumber.get(number) || []).map((i, k) => (
+                                <p key={k} className={`mt-1 text-xs ${i.severity === "error" ? "text-destructive" : "text-warning-ink"}`}>⚠ {i.message}</p>
+                              ))}
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
                               <Input
                                 type="number"
-                                step="0.1"
-                                value={q.points}
-                                onChange={(e) => updatePoints(q.id, parseFloat(e.target.value) || 0)}
+                                step="0.01"
+                                min={0.01}
+                                key={`${q.id}-${q.points}`}
+                                defaultValue={q.points}
+                                disabled={locked}
+                                onBlur={(e) => commitPoints(q, e.target.value)}
+                                onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
                                 aria-label={`Pontos da questão ${number}`}
                                 className="h-8 w-20 text-right font-mono text-xs"
                               />
@@ -970,7 +1295,7 @@ export default function ExamEditorPage() {
                                   <DropdownMenuItem onClick={() => toggleShownKey(q.id)}>
                                     <MessageSquareQuote className="h-3.5 w-3.5 mr-2" /> {shownKeys.has(q.id) ? "Ocultar resposta correta" : "Ver resposta correta"}
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => removeQuestion(q.id)} className="text-destructive focus:text-destructive">
+                                  <DropdownMenuItem disabled={locked} onClick={() => removeQuestion(q.id)} className="text-destructive focus:text-destructive">
                                     <Trash2 className="h-3.5 w-3.5 mr-2" /> Remover da prova
                                   </DropdownMenuItem>
                                 </DropdownMenuContent>
@@ -1154,6 +1479,9 @@ export default function ExamEditorPage() {
                 <Button onClick={() => navigate(`/monitoring/${publication.id}`)}>
                   <Shield className="h-4 w-4" />Abrir monitoramento
                 </Button>
+                <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeletePubOpen(true)}>
+                  <Trash2 className="h-4 w-4" />Apagar esta aplicação
+                </Button>
               </Card>
             </div>
           ) : (
@@ -1205,8 +1533,25 @@ export default function ExamEditorPage() {
                 </Card>
               )}
 
+              {examCheck.errors.length > 0 && (
+                <Card className="space-y-2 border-destructive/40 bg-destructive/5 p-5">
+                  <h3 className="flex items-center gap-2 text-sm font-medium text-destructive"><AlertTriangle className="h-4 w-4" />Antes de publicar, resolva:</h3>
+                  <ul className="list-disc space-y-1 pl-5 text-xs">
+                    {examCheck.errors.map((e, i) => (<li key={i}>{e}</li>))}
+                  </ul>
+                </Card>
+              )}
+              {examCheck.errors.length === 0 && examCheck.warnings.length > 0 && (
+                <Card className="space-y-2 border-warning/40 bg-warning/10 p-5">
+                  <h3 className="text-sm font-medium text-warning-ink">Avisos (não impedem a publicação):</h3>
+                  <ul className="list-disc space-y-1 pl-5 text-xs">
+                    {examCheck.warnings.map((e, i) => (<li key={i}>{e}</li>))}
+                  </ul>
+                </Card>
+              )}
+
               <div className="flex justify-end">
-                <Button onClick={handlePublish} disabled={publishing || !classId || classStudents.length === 0}>
+                <Button onClick={handlePublish} disabled={publishing || !classId || classStudents.length === 0 || examCheck.errors.length > 0}>
                   {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Share2 className="h-4 w-4" />}
                   Publicar prova online
                 </Button>
@@ -1237,6 +1582,31 @@ export default function ExamEditorPage() {
                 </div>
                 <span className="text-xs text-muted-foreground">{sessions.length} {sessions.length === 1 ? "aluno" : "alunos"}</span>
               </div>
+
+              <Card className="space-y-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-heading text-base font-medium">Ajustes de gabarito</h3>
+                    <p className="text-xs text-muted-foreground">Gabarito errado? Anule a questão (todos recebem os pontos) ou defina quais respostas valem. As notas de todos são recalculadas.</p>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={recalcAll}>Recalcular todas as notas</Button>
+                </div>
+                <div className="divide-y rounded-md border">
+                  {questions.filter((q) => q.type === "multiple_choice" || q.type === "true_false" || q.type === "matching").map((q) => {
+                    const number = questions.findIndex((x) => x.id === q.id) + 1;
+                    const ov = overrides[q.questionId];
+                    return (
+                      <div key={q.id} className="flex items-center gap-3 px-3 py-2">
+                        <span className="w-6 font-mono text-xs text-muted-foreground">{number}</span>
+                        <p className="min-w-0 flex-1 truncate text-sm">{q.title}</p>
+                        {ov?.mode === "annul" && <StatusBadge tone="warn"><Ban className="h-3 w-3" />Anulada</StatusBadge>}
+                        {ov?.mode === "set_correct" && <StatusBadge tone="info">Gabarito: {(ov.correct_letters || []).map((l) => l.toUpperCase()).join(", ")}</StatusBadge>}
+                        <Button size="sm" variant="ghost" onClick={() => openAdjust(q)}>Ajustar</Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <div className="space-y-3">
@@ -1284,7 +1654,12 @@ export default function ExamEditorPage() {
                 </div>
 
                 <div className="space-y-3">
-                  <h3 className="label-mono">Respostas</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="label-mono">Respostas</h3>
+                    {selectedAnswers.some((a) => a.grading_status === "ai_graded" && a.ai_score != null) && (
+                      <Button size="sm" variant="outline" onClick={approveAiScores}>Confirmar notas da IA</Button>
+                    )}
+                  </div>
                   {!selectedSession ? (
                     <Card className="p-8 text-center text-sm text-muted-foreground">Selecione um aluno para ver as respostas.</Card>
                   ) : loadingAnswers ? (
@@ -1391,8 +1766,8 @@ export default function ExamEditorPage() {
               </Card>
 
               <Card className="p-6">
-                <h3 className="font-heading text-lg font-medium">Índice de discriminação</h3>
-                <p className="mb-4 mt-1 text-xs text-muted-foreground">Questões com alta taxa de erro entre alunos de alto desempenho podem indicar problemas no enunciado.</p>
+                <h3 className="font-heading text-lg font-medium">Índice de facilidade</h3>
+                <p className="mb-4 mt-1 text-xs text-muted-foreground">Proporção de acertos de cada questão (D = acertos ÷ respostas). Valores muito baixos podem indicar gabarito errado ou enunciado confuso.</p>
                 <div className="divide-y">
                   {mostMissed.map((q, i) => {
                     const disc = q.total > 0 ? (1 - q.errorRate / 100).toFixed(2) : "—";
@@ -1486,6 +1861,54 @@ export default function ExamEditorPage() {
               <Label>Enunciado da questão</Label>
               <Textarea value={createTitle} onChange={(e) => setCreateTitle(e.target.value)} placeholder="Digite o enunciado..." rows={4} />
             </div>
+            {createType === "multiple_choice" && (
+              <div className="space-y-2">
+                <Label>Alternativas (marque a correta)</Label>
+                {createOptions.map((opt, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="create-correct"
+                      checked={createCorrectIdx === i}
+                      onChange={() => setCreateCorrectIdx(i)}
+                      aria-label={`Alternativa ${String.fromCharCode(65 + i)} é a correta`}
+                    />
+                    <span className="w-5 font-mono text-xs text-muted-foreground">{String.fromCharCode(65 + i)}</span>
+                    <Input value={opt} onChange={(e) => setCreateOptions((prev) => prev.map((x, k) => (k === i ? e.target.value : x)))} placeholder={`Alternativa ${String.fromCharCode(65 + i)}`} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {createType === "true_false" && (
+              <div className="space-y-2">
+                <Label>Resposta correta</Label>
+                <Select value={createTF} onValueChange={setCreateTF}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="true">Verdadeiro</SelectItem>
+                    <SelectItem value="false">Falso</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {createType === "open_ended" && (
+              <div className="space-y-2">
+                <Label>Resposta esperada / critérios de correção</Label>
+                <Textarea value={createExpected} onChange={(e) => setCreateExpected(e.target.value)} placeholder="O que uma boa resposta precisa conter..." rows={3} />
+              </div>
+            )}
+            {createType === "matching" && (
+              <div className="space-y-2">
+                <Label>Pares (a coluna B é embaralhada para o aluno)</Label>
+                {createPairs.map((pair, i) => (
+                  <div key={i} className="grid grid-cols-2 gap-2">
+                    <Input value={pair.left} onChange={(e) => setCreatePairs((prev) => prev.map((x, k) => (k === i ? { ...x, left: e.target.value } : x)))} placeholder={`Item ${i + 1} (coluna A)`} />
+                    <Input value={pair.right} onChange={(e) => setCreatePairs((prev) => prev.map((x, k) => (k === i ? { ...x, right: e.target.value } : x)))} placeholder="Correspondente (coluna B)" />
+                  </div>
+                ))}
+                <Button type="button" variant="ghost" size="sm" onClick={() => setCreatePairs((prev) => [...prev, { left: "", right: "" }])}>+ Adicionar par</Button>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Dificuldade</Label>
@@ -1524,6 +1947,87 @@ export default function ExamEditorPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* ===== AJUSTE DE GABARITO ===== */}
+      <Dialog open={!!adjustQ} onOpenChange={(o) => { if (!o) setAdjustQ(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-heading text-xl font-medium">Ajustar gabarito</DialogTitle>
+          </DialogHeader>
+          {adjustQ && (() => {
+            const cj = adjustQ.content_json || {};
+            const alts = adjustQ.type === "multiple_choice" ? mcAlternatives(cj) : [];
+            const canSetCorrect = adjustQ.type === "multiple_choice" || adjustQ.type === "true_false";
+            const toggle = (letter: string) => setAdjustLetters((prev) => (prev.includes(letter) ? prev.filter((l) => l !== letter) : [...prev, letter]));
+            return (
+              <div className="space-y-4">
+                <div className="text-sm leading-relaxed"><RichTextRenderer text={adjustQ.title} /></div>
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="radio" checked={adjustMode === "annul"} onChange={() => setAdjustMode("annul")} />
+                    Anular a questão: todos os alunos recebem os pontos
+                  </label>
+                  {canSetCorrect && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="radio" checked={adjustMode === "set_correct"} onChange={() => setAdjustMode("set_correct")} />
+                      Definir quais respostas valem como corretas
+                    </label>
+                  )}
+                </div>
+                {adjustMode === "set_correct" && canSetCorrect && (
+                  <div className="space-y-1.5 rounded-md border p-3">
+                    {adjustQ.type === "multiple_choice" ? (
+                      alts.map((a) => (
+                        <label key={a.letter} className="flex items-start gap-2 text-sm">
+                          <input type="checkbox" className="mt-1" checked={adjustLetters.includes(a.letter)} onChange={() => toggle(a.letter)} />
+                          <span><span className="font-mono text-xs">{a.letter.toUpperCase()})</span> {a.text}</span>
+                        </label>
+                      ))
+                    ) : (
+                      ["true", "false"].map((v) => (
+                        <label key={v} className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" checked={adjustLetters.includes(v)} onChange={() => toggle(v)} />
+                          {v === "true" ? "Verdadeiro" : "Falso"}
+                        </label>
+                      ))
+                    )}
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <Label>Motivo (fica registrado)</Label>
+                  <Input value={adjustNote} onChange={(e) => setAdjustNote(e.target.value)} placeholder="Ex.: gabarito digitado errado" />
+                </div>
+              </div>
+            );
+          })()}
+          <DialogFooter>
+            {adjustQ && overrides[adjustQ.questionId] && (
+              <Button variant="ghost" className="mr-auto text-destructive" onClick={removeAdjust} disabled={adjusting}>Remover ajuste</Button>
+            )}
+            <Button variant="outline" onClick={() => setAdjustQ(null)} disabled={adjusting}>Cancelar</Button>
+            <Button onClick={applyAdjust} disabled={adjusting}>
+              {adjusting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Aplicar e recalcular
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={deletePubOpen} onOpenChange={setDeletePubOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Apagar esta aplicação?</AlertDialogTitle>
+            <AlertDialogDescription>
+              O código de acesso deixa de funcionar e TODAS as respostas e notas dos alunos nesta aplicação são apagadas, sem como desfazer.
+              Use isto para limpar um teste seu. Em uma aplicação real, prefira encerrar pelo Monitoramento.
+              {sessions.length > 0 && ` Hoje há ${sessions.length} aluno(s) com prova iniciada ou enviada.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction onClick={handleDeletePublication} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Apagar aplicação</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* ===== AI QUESTION GENERATOR ===== */}
       <AIQuestionGenerator open={aiOpen} onOpenChange={setAiOpen} onSaveQuestions={handleAISave} />

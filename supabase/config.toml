@@ -104,3 +104,6 @@ verify_jwt = false
 
 [functions.ai-selftest]
 verify_jwt = false
+
+[functions.exam-regrade]
+verify_jwt = false

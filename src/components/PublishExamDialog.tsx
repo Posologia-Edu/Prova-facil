@@ -15,6 +15,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Loader2, Share2, Copy, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
+import { checkExamForPublish } from "@/lib/question-validation";
+import { chunk } from "@/lib/paginate";
 
 interface PublishExamDialogProps {
   open: boolean;
@@ -33,10 +35,42 @@ export default function PublishExamDialog({ open, onOpenChange, examId, examTitl
   const [publishing, setPublishing] = useState(false);
   const [accessCode, setAccessCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+
+  // Confere a prova antes de abrir para os alunos: questão sem gabarito, pontos que não fecham o total
+  const checkExam = async (id: string): Promise<string[]> => {
+    const { data: eqs, error } = await supabase.from("exam_questions").select("question_id, points, position").eq("exam_id", id).order("position");
+    if (error) return ["Não foi possível ler as questões da prova."];
+    const bank: Record<string, any> = {};
+    for (const batch of chunk((eqs || []).map((e) => e.question_id), 100)) {
+      const { data } = await supabase.from("question_bank").select("id, type, content_json").in("id", batch);
+      (data || []).forEach((q) => { bank[q.id] = q; });
+    }
+    const { data: ex } = await supabase.from("exams").select("total_points").eq("id", id).single();
+    const target = (ex as any)?.total_points != null ? Number((ex as any).total_points) : null;
+    const result = checkExamForPublish(
+      (eqs || []).map((e) => {
+        const q = bank[e.question_id];
+        const cj = q?.content_json as any;
+        return { title: cj?.question_text || cj?.title || "Questão", type: q?.type || "multiple_choice", points: Number(e.points), content_json: cj };
+      }),
+      target
+    );
+    return result.errors;
+  };
 
   const handlePublish = async () => {
     if (!examId) return;
     setPublishing(true);
+    setProblems([]);
+
+    const found = await checkExam(examId);
+    if (found.length > 0) {
+      setProblems(found);
+      setPublishing(false);
+      toast.error("A prova tem pendências. Resolva-as no editor e publique de novo.");
+      return;
+    }
 
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) { toast.error("Faça login primeiro."); setPublishing(false); return; }
@@ -76,6 +110,7 @@ export default function PublishExamDialog({ open, onOpenChange, examId, examTitl
   };
 
   const handleClose = () => {
+    setProblems([]);
     setAccessCode(null);
     setCopied(false);
     onOpenChange(false);
@@ -114,6 +149,16 @@ export default function PublishExamDialog({ open, onOpenChange, examId, examTitl
           </div>
         ) : (
           <div className="space-y-5 py-2">
+
+            {problems.length > 0 && (
+              <div className="space-y-1.5 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+                <p className="text-sm font-medium text-destructive">Antes de publicar, resolva:</p>
+                <ul className="list-disc space-y-1 pl-5 text-xs">
+                  {problems.slice(0, 12).map((e, i) => (<li key={i}>{e}</li>))}
+                  {problems.length > 12 && <li>e mais {problems.length - 12} pendência(s).</li>}
+                </ul>
+              </div>
+            )}
 
             <div className="space-y-2">
               <Label>Tempo limite (minutos)</Label>

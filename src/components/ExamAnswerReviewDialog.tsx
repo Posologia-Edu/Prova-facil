@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsListLine, TabsTriggerLine } from "@/components/u
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import AITutorChat from "@/components/AITutorChat";
 import type { Json } from "@/integrations/supabase/types";
+import { questionReference } from "@/lib/exam-review";
 
 export interface ReviewAnswerRow {
   id: string;
@@ -23,6 +24,24 @@ export interface ReviewAnswerRow {
   teacher_feedback: string | null;
   grading_status: string;
   question_bank: { type: string; content_json: Json } | null;
+}
+
+/** Referência de correção da questão (resposta esperada, espelho, critérios), mostrada ao professor ao revisar. */
+function ReferenceBox({ answer }: { answer: ReviewAnswerRow }) {
+  const refs = questionReference((answer.question_bank?.content_json || {}) as Record<string, any>);
+  if (refs.length === 0) {
+    return <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-warning-ink">Esta questão não tem resposta esperada nem critérios cadastrados: a correção (da IA e a sua) fica sem referência.</p>;
+  }
+  return (
+    <div className="space-y-2 rounded-md border-l-4 border-success/70 bg-success/5 p-3">
+      {refs.map((r) => (
+        <div key={r.label}>
+          <Label className="label-mono text-success">{r.label}</Label>
+          <p className="mt-1 whitespace-pre-wrap text-xs">{r.value}</p>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function getAnswerStatement(answer: ReviewAnswerRow | null | undefined, fallback = "Questão") {
@@ -80,6 +99,7 @@ export default function ExamAnswerReviewDialog({
                 <Label className="label-mono">Resposta do aluno</Label>
                 <p className="mt-1.5 rounded-md bg-sunken p-3 text-sm">{answer.answer_text || "Sem resposta"}</p>
               </div>
+              <ReferenceBox answer={answer} />
               <Separator />
               <AITutorChat
                 answerId={answer.id}
@@ -98,12 +118,18 @@ export default function ExamAnswerReviewDialog({
                 <Label className="label-mono">Resposta do aluno</Label>
                 <p className="mt-1.5 rounded-md bg-sunken p-3 text-sm">{answer.answer_text || "Sem resposta"}</p>
               </div>
+              <ReferenceBox answer={answer} />
               {answer.ai_feedback && (
                 <div>
                   <Label className="label-mono flex items-center gap-1.5">
                     <Bot className="h-3 w-3" /> Avaliação da IA ({answer.ai_score}/{Number(answer.max_points)})
                   </Label>
                   <p className="mt-1.5 rounded-md bg-brand-soft p-3 text-sm text-brand-text">{answer.ai_feedback}</p>
+                  {answer.ai_score != null && (
+                    <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => onTeacherScoreChange(String(answer.ai_score))}>
+                      Usar a nota da IA ({answer.ai_score})
+                    </Button>
+                  )}
                 </div>
               )}
               <Separator />
@@ -113,7 +139,7 @@ export default function ExamAnswerReviewDialog({
                   type="number"
                   min={0}
                   max={Number(answer.max_points)}
-                  step={0.5}
+                  step={0.1}
                   value={teacherScore}
                   onChange={(e) => onTeacherScoreChange(e.target.value)}
                 />

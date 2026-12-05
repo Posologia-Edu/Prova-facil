@@ -12,6 +12,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { ArrowLeft, Users, Loader2, Eye, Shield, AlertTriangle, Camera } from "lucide-react";
 import { toast } from "sonner";
 import ExamAnswerReviewDialog, { getAnswerStatement, type ReviewAnswerRow } from "@/components/ExamAnswerReviewDialog";
+import { parseTeacherScore, saveTeacherReview, recalcSessionTotalDb } from "@/lib/exam-review";
 
 const PROCTORING_URL = `https://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/exam-proctoring`;
 
@@ -239,26 +240,13 @@ export default function ExamMonitoring() {
   }, [publicationId]);
 
   const recalcSessionTotal = async (sessionId: string) => {
-    const { data } = await supabase
-      .from("student_answers")
-      .select("teacher_score, ai_score, points_earned, max_points")
-      .eq("session_id", sessionId);
-    if (!data) return;
-    const total = data.reduce(
-      (s: number, a: any) => s + (Number(a.teacher_score ?? a.ai_score ?? a.points_earned) || 0),
-      0
-    );
-    const max = data.reduce((s: number, a: any) => s + (Number(a.max_points) || 0), 0);
-    await supabase
-      .from("exam_sessions")
-      .update({ total_score: Number(total.toFixed(2)), max_score: Number(max.toFixed(2)) })
-      .eq("id", sessionId);
+    const result = await recalcSessionTotalDb(sessionId);
+    if ("error" in result) {
+      toast.error("Nota salva, mas o total do aluno não foi atualizado: " + result.error);
+      return;
+    }
     setSessions((prev: any) =>
-      prev.map((s: any) =>
-        s.id === sessionId
-          ? { ...s, total_score: Number(total.toFixed(2)), max_score: Number(max.toFixed(2)) }
-          : s
-      )
+      prev.map((s: any) => (s.id === sessionId ? { ...s, total_score: result.total, max_score: result.max } : s))
     );
   };
 
@@ -285,14 +273,10 @@ export default function ExamMonitoring() {
 
   const saveReview = async () => {
     if (!reviewAnswer) return;
-    await supabase
-      .from("student_answers")
-      .update({
-        teacher_score: parseFloat(teacherScore) || 0,
-        teacher_feedback: teacherFeedback,
-        grading_status: "reviewed",
-      })
-      .eq("id", reviewAnswer.id);
+    const parsed = parseTeacherScore(teacherScore, Number(reviewAnswer.max_points) || 1);
+    if (!parsed.ok) { toast.error(parsed.error); return; }
+    const err = await saveTeacherReview(reviewAnswer.id, parsed.value, teacherFeedback);
+    if (err) { toast.error("Não foi possível salvar a avaliação: " + err); return; }
 
     toast.success("Avaliação salva.");
     setReviewOpen(false);
@@ -302,29 +286,13 @@ export default function ExamMonitoring() {
     }
   };
 
-  const handleAISuggestScore = async (score: number, feedback: string) => {
-    const cleanFeedback = feedback.substring(0, 300);
+  // A sugestão do tutor só preenche o formulário: quem grava a nota é o professor, em "Salvar nota".
+  const handleAISuggestScore = (score: number, feedback: string) => {
     setTeacherScore(String(score));
-    setTeacherFeedback(cleanFeedback);
+    setTeacherFeedback(feedback);
     setReviewTab("review");
-    if (!reviewAnswer) return;
-    const { error } = await supabase
-      .from("student_answers")
-      .update({ teacher_score: score, teacher_feedback: cleanFeedback, grading_status: "reviewed" })
-      .eq("id", reviewAnswer.id);
-    if (error) {
-      toast.error("Nota aplicada, mas não foi possível salvar: " + error.message);
-      return;
-    }
-    setReviewAnswer({ ...reviewAnswer, teacher_score: score, teacher_feedback: cleanFeedback } as AnswerRow);
-    if (selectedSession) {
-      await loadStudentAnswers(selectedSession);
-      await recalcSessionTotal(selectedSession);
-    }
-    toast.success(`Nota ${score}/${Number(reviewAnswer.max_points)} aplicada e salva.`);
+    toast.info("Nota sugerida preenchida. Confira e clique em Salvar nota.");
   };
-
-
 
   const loadSecurityData = async () => {
     if (!publicationId) return;

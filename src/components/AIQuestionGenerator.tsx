@@ -29,8 +29,13 @@ import { Slider } from "@/components/ui/slider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
+import { validateQuestion, hasErrors } from "@/lib/question-validation";
 
 export interface GeneratedQuestion {
+  /** Id da questão já gravada no banco (preenchido ao salvar, para quem recebe onSaveQuestions não gravar de novo). */
+  id?: string;
+  /** Problemas encontrados na validação (D8); questão com problema não pode ser salva. */
+  issues?: string[];
   question_text: string;
   type: string;
   difficulty: string;
@@ -59,6 +64,49 @@ const typeLabels: Record<string, string> = {
   open_ended: "Dissertativa",
   matching: "Associação de Colunas",
 };
+
+// A IA devolve o nível de Bloom em inglês capitalizado; o formulário manual grava em minúsculas. Fica tudo igual.
+const BLOOM = ["remembering", "understanding", "applying", "analyzing", "evaluating", "creating"];
+const normalizeBloom = (v: unknown) => {
+  const s = String(v ?? "").trim().toLowerCase();
+  return BLOOM.includes(s) ? s : "understanding";
+};
+
+/** O gerador às vezes numera a associação a partir de 1; o banco usa índices a partir de 0. */
+function normalizeMatches(q: GeneratedQuestion): GeneratedQuestion {
+  const m = q.correct_matches;
+  if (!m || typeof m !== "object" || !Array.isArray(q.column_a) || !Array.isArray(q.column_b)) return q;
+  const keys = Object.keys(m).map(Number);
+  const vals = Object.values(m).map(Number);
+  const n = q.column_a.length;
+  const oneBasedKeys = keys.length === n && !keys.includes(0) && Math.max(...keys) === n;
+  const oneBasedVals = vals.length > 0 && !vals.includes(0) && Math.max(...vals) === q.column_b.length;
+  if (oneBasedKeys && oneBasedVals) {
+    return { ...q, correct_matches: Object.fromEntries(Object.entries(m).map(([k, v]) => [String(Number(k) - 1), Number(v) - 1])) };
+  }
+  return q;
+}
+
+/** Conteúdo exatamente como vai para o banco (a validação confere este mesmo objeto). */
+function buildContent(q: GeneratedQuestion) {
+  return {
+    question_text: q.question_text,
+    // V/F: mesmas alternativas fixas do formulário manual, para a tela do banco mostrar o gabarito
+    options: q.type === "true_false" ? { a: "Verdadeiro", b: "Falso" } : q.options,
+    correct_answer: q.correct_answer,
+    explanation: q.explanation,
+    expected_answer: q.expected_answer,
+    grading_criteria: q.grading_criteria,
+    column_a: q.column_a,
+    column_b: q.column_b,
+    correct_matches: q.correct_matches,
+  };
+}
+
+/** Mensagens de erro de validação (as de aviso não bloqueiam). */
+function problemsOf(q: GeneratedQuestion): string[] {
+  return validateQuestion(q.type, buildContent(q)).filter((i) => i.severity === "error").map((i) => i.message);
+}
 
 export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQuestionGeneratorProps) {
   const { toast } = useToast();
@@ -100,12 +148,17 @@ export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQ
         return;
       }
 
-      const questions = (data.questions || []).map((q: any) => ({
-        ...q,
-        type: questionType,
-        difficulty,
-        selected: true,
-      }));
+      // Cada questão passa pela validação antes de aparecer na revisão; a inválida fica desmarcada e bloqueada
+      const questions: GeneratedQuestion[] = (data.questions || []).map((raw: any) => {
+        const q = normalizeMatches({
+          ...raw,
+          type: questionType,
+          difficulty,
+          bloom_level: normalizeBloom(raw.bloom_level),
+        });
+        const issues = problemsOf(q);
+        return { ...q, issues, selected: issues.length === 0 };
+      });
 
       setGenerated(questions);
       setStep("review");
@@ -123,7 +176,7 @@ export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQ
 
   const toggleQuestion = (index: number) => {
     setGenerated((prev) =>
-      prev.map((q, i) => (i === index ? { ...q, selected: !q.selected } : q))
+      prev.map((q, i) => (i === index && !(q.issues && q.issues.length > 0) ? { ...q, selected: !q.selected } : q))
     );
   };
 
@@ -131,6 +184,12 @@ export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQ
     const selected = generated.filter((q) => q.selected);
     if (selected.length === 0) {
       toast({ title: "Nenhuma questão selecionada", variant: "destructive" });
+      return;
+    }
+    // Segunda conferência na hora de salvar: nada inválido chega ao banco
+    const invalid = selected.filter((q) => hasErrors(validateQuestion(q.type, buildContent(q))));
+    if (invalid.length > 0) {
+      toast({ title: "Há questão com problema", description: "Desmarque as questões com aviso em vermelho para salvar.", variant: "destructive" });
       return;
     }
 
@@ -160,25 +219,17 @@ export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQ
         user_id: userData.user!.id,
         type: q.type,
         difficulty: q.difficulty,
-        bloom_level: q.bloom_level || "",
+        bloom_level: normalizeBloom(q.bloom_level),
         tags: q.tags || [],
-        content_json: {
-          question_text: q.question_text,
-          options: q.options,
-          correct_answer: q.correct_answer,
-          explanation: q.explanation,
-          expected_answer: q.expected_answer,
-          grading_criteria: q.grading_criteria,
-          column_a: q.column_a,
-          column_b: q.column_b,
-          correct_matches: q.correct_matches,
-        },
+        content_json: buildContent(q),
       }));
 
-      const { error } = await supabase.from("question_bank").insert(inserts);
+      const { data: inserted, error } = await supabase.from("question_bank").insert(inserts).select("id");
       if (error) throw error;
 
-      onSaveQuestions(selected);
+      // devolve o id de cada questão gravada, na mesma ordem
+      const saved = selected.map((q, i) => ({ ...q, id: inserted?.[i]?.id }));
+      onSaveQuestions(saved);
       refreshCount();
       handleClose();
       toast({ title: `${selected.length} questão(ões) salva(s)`, description: "Adicionadas ao banco de questões." });
@@ -207,7 +258,7 @@ export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQ
           <DialogDescription>
             {step === "config"
               ? "Configure os parâmetros e a IA gerará questões de alta qualidade."
-              : `${generated.length} questões geradas. Revise, selecione e salve.`}
+              : `${generated.length} questões geradas${generated.some((q) => q.issues && q.issues.length > 0) ? ` (${generated.filter((q) => q.issues && q.issues.length > 0).length} com problema, bloqueadas)` : ""}. Revise, selecione e salve.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -277,11 +328,17 @@ export function AIQuestionGenerator({ open, onOpenChange, onSaveQuestions }: AIQ
                 <div className="flex items-start gap-3">
                   <Checkbox
                     checked={q.selected}
+                    disabled={!!(q.issues && q.issues.length > 0)}
                     onCheckedChange={() => toggleQuestion(i)}
                     className="mt-1"
                   />
                   <div className="flex-1 min-w-0 space-y-2">
                     <p className="text-sm font-medium leading-snug">{q.question_text}</p>
+                    {q.issues && q.issues.length > 0 && (
+                      <div className="rounded border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+                        <strong>Não pode ser salva:</strong> {q.issues.join(" ")}
+                      </div>
+                    )}
 
                     {q.type === "multiple_choice" && q.options && (
                       <div className="grid grid-cols-2 gap-1.5 text-xs">

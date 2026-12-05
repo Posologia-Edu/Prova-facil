@@ -47,6 +47,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
+import { fetchAllRows, chunk } from "@/lib/paginate";
 import { supabase } from "@/integrations/supabase/client";
 import { computeExamStatus, examStatusConfig } from "@/lib/exam-status";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -101,10 +102,13 @@ export default function ExamsPage() {
 
     // Fetch question counts
     const examIds = (examsData || []).map((e) => e.id);
-    const { data: qCounts } = await supabase
-      .from("exam_questions")
-      .select("exam_id")
-      .in("exam_id", examIds.length > 0 ? examIds : ["__none__"]);
+    const qCounts: { exam_id: string }[] = [];
+    for (const batch of chunk(examIds, 100)) {
+      const rows = await fetchAllRows<{ exam_id: string }>((from, to) =>
+        supabase.from("exam_questions").select("exam_id").in("exam_id", batch).order("id").range(from, to)
+      );
+      qCounts.push(...rows);
+    }
 
     const countMap: Record<string, number> = {};
     (qCounts || []).forEach((q) => {
@@ -112,16 +116,22 @@ export default function ExamsPage() {
     });
 
     // Fetch publications with dates to compute effective status
-    const { data: pubs } = await supabase
-      .from("exam_publications")
-      .select("id, exam_id, is_active, start_at, end_at, access_code")
-      .in("exam_id", examIds.length > 0 ? examIds : ["__none__"]);
+    const pubs: { id: string; exam_id: string; is_active: boolean; start_at: string | null; end_at: string | null; access_code: string; created_at?: string }[] = [];
+    for (const batch of chunk(examIds, 100)) {
+      const rows = await fetchAllRows<any>((from, to) =>
+        supabase.from("exam_publications").select("id, exam_id, is_active, start_at, end_at, access_code, created_at").in("exam_id", batch).order("created_at", { ascending: false }).order("id").range(from, to)
+      );
+      pubs.push(...rows);
+    }
 
-    const pubIds = (pubs || []).map((p) => p.id);
-    const { data: sessions } = await supabase
-      .from("exam_sessions")
-      .select("publication_id")
-      .in("publication_id", pubIds.length > 0 ? pubIds : ["__none__"]);
+    const pubIds = pubs.map((p) => p.id);
+    const sessions: { publication_id: string }[] = [];
+    for (const batch of chunk(pubIds, 100)) {
+      const rows = await fetchAllRows<{ publication_id: string }>((from, to) =>
+        supabase.from("exam_sessions").select("publication_id").in("publication_id", batch).order("id").range(from, to)
+      );
+      sessions.push(...rows);
+    }
 
     const pubToExam: Record<string, string> = {};
     (pubs || []).forEach((p) => { pubToExam[p.id] = p.exam_id; });
@@ -135,8 +145,8 @@ export default function ExamsPage() {
     // Build publication status map per exam
     const pubStatusMap: Record<string, { id: string; is_active: boolean; end_at: string | null; access_code: string }> = {};
     (pubs || []).forEach((p) => {
-      // Keep the most relevant publication (active takes priority)
-      if (!pubStatusMap[p.exam_id] || p.is_active) {
+      // Mantém a publicação mais relevante: a ativa; entre inativas, a mais recente (a lista já vem da mais nova)
+      if (!pubStatusMap[p.exam_id] || (p.is_active && !pubStatusMap[p.exam_id].is_active)) {
         pubStatusMap[p.exam_id] = { id: p.id, is_active: p.is_active, end_at: p.end_at, access_code: p.access_code };
       }
     });
@@ -216,6 +226,9 @@ export default function ExamsPage() {
       .eq("id", id);
 
     if (error) { toast.error("Erro ao excluir."); return; }
+    // a prova na lixeira não pode continuar aceitando alunos pelo código
+    const { error: pubErr } = await supabase.from("exam_publications").update({ is_active: false }).eq("exam_id", id);
+    if (pubErr) toast.warning("A prova foi para a lixeira, mas o código de acesso pode continuar ativo. Encerre a aplicação pelo Monitoramento.");
     setExams((prev) => prev.filter((e) => e.id !== id));
     setDeleteId(null);
     toast.success("Prova movida para a lixeira.");
@@ -231,6 +244,8 @@ export default function ExamsPage() {
       .update({ deleted_at: new Date().toISOString() })
       .in("id", ids);
     if (error) { toast.error("Erro ao excluir as provas selecionadas."); return; }
+    const { error: pubErr } = await supabase.from("exam_publications").update({ is_active: false }).in("exam_id", ids);
+    if (pubErr) toast.warning("As provas foram para a lixeira, mas algum código de acesso pode continuar ativo.");
     setExams((prev) => prev.filter((e) => !selectedIds.has(e.id)));
     setSelectedIds(new Set());
     setSelectMode(false);
@@ -242,13 +257,28 @@ export default function ExamsPage() {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) return;
 
+    const { data: original } = await supabase
+      .from("exams")
+      .select("header_config_json, layout_config_json, proctoring_config, class_id, total_points")
+      .eq("id", exam.id)
+      .single();
+
     const { data, error } = await supabase
       .from("exams")
-      .insert({ user_id: user.user.id, title: `${exam.title} (cópia)`, status: "draft" })
+      .insert({
+        user_id: user.user.id,
+        title: `${exam.title} (cópia)`,
+        status: "draft",
+        header_config_json: (original as any)?.header_config_json ?? null,
+        layout_config_json: (original as any)?.layout_config_json ?? null,
+        proctoring_config: (original as any)?.proctoring_config ?? {},
+        class_id: (original as any)?.class_id ?? null,
+        total_points: (original as any)?.total_points ?? null,
+      } as any)
       .select("id")
       .single();
 
-    if (error) { toast.error("Erro ao duplicar."); return; }
+    if (error || !data) { toast.error("Erro ao duplicar."); return; }
 
     // Copy questions
     const { data: questions } = await supabase
@@ -257,9 +287,14 @@ export default function ExamsPage() {
       .eq("exam_id", exam.id);
 
     if (questions && questions.length > 0) {
-      await supabase.from("exam_questions").insert(
+      const { error: qErr } = await supabase.from("exam_questions").insert(
         questions.map((q) => ({ exam_id: data.id, question_id: q.question_id, position: q.position, points: q.points, section_name: q.section_name }))
       );
+      if (qErr) {
+        await supabase.from("exams").delete().eq("id", data.id);
+        toast.error("Não foi possível copiar as questões; a cópia foi desfeita.");
+        return;
+      }
     }
 
     toast.success("Prova duplicada.");

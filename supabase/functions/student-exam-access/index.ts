@@ -1,4 +1,13 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  norm,
+  getAlternatives,
+  toOriginalLetter,
+  publicContent,
+  gradeObjective,
+  isObjectiveType,
+  type Alt,
+} from "../_shared/exam-grading.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -19,55 +28,8 @@ const MAX_ANSWER_JSON = 20_000;
 
 // ─── Utilidades ───────────────────────────────────────────────────────────
 
-const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
 const isEmail = (s: string) => s.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(s);
-
-/** Chaves de content_json que nunca vão para o aluno enquanto a prova está aberta (gabarito, explicação, rubrica). */
-const SECRET_KEY = /correct|answer|explanation|rationale|gabarito|rubric|grading|feedback|solution/i;
-
-type Alt = { letter: string; text: string; image: string | null; correct: boolean };
-
-/** Alternativas de uma questão de múltipla escolha, qualquer que seja o formato gravado (alternatives[] ou options{}/[]). */
-function getAlternatives(content: Record<string, any>): Alt[] {
-  if (Array.isArray(content.alternatives)) {
-    return content.alternatives.map((a: any, i: number) => ({
-      letter: String(a?.letter ?? String.fromCharCode(97 + i)),
-      text: String(a?.text ?? ""),
-      image: a?.image || null,
-      correct: !!a?.correct,
-    }));
-  }
-  const opts = content.options;
-  if (Array.isArray(opts)) {
-    return opts.map((o: any, i: number) => ({
-      letter: String.fromCharCode(97 + i),
-      text: typeof o === "string" ? o : String(o?.text ?? ""),
-      image: null,
-      correct: typeof o === "object" && !!o?.isCorrect,
-    }));
-  }
-  if (opts && typeof opts === "object") {
-    return Object.entries(opts)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => ({
-        letter: k,
-        text: typeof v === "string" ? v : String((v as any)?.text ?? ""),
-        image: null,
-        correct: false,
-      }));
-  }
-  return [];
-}
-
-/** Letra correta (minúscula) no formato ORIGINAL da questão, ou null se a questão não tem gabarito. */
-function getCorrectLetter(content: Record<string, any>): string | null {
-  const alts = getAlternatives(content);
-  const flagged = alts.find((a) => a.correct);
-  if (flagged) return norm(flagged.letter);
-  if (content.correct_answer != null && String(content.correct_answer).trim() !== "") return norm(content.correct_answer);
-  return null;
-}
 
 function hashToInt(str: string): number {
   let h = 0;
@@ -88,15 +50,6 @@ function seededShuffle<T>(arr: T[], seed: string): T[] {
   return a;
 }
 
-/** Letra exibida → letra original, usando o mapa gravado na sessão (posição i exibida = letra original map[i]). */
-function toOriginalLetter(selected: unknown, map?: string[] | null): string {
-  const s = norm(selected);
-  if (!map) return s;
-  const idx = s.length === 1 ? s.charCodeAt(0) - 97 : -1;
-  if (idx < 0 || idx >= map.length) return "";
-  return norm(map[idx]);
-}
-
 function deadlineMs(sess: any, limitMinutes: number): number {
   const start = new Date(sess.clock_started_at || sess.started_at).getTime();
   return start + Number(limitMinutes) * 60_000 + (Number(sess.paused_seconds) || 0) * 1000;
@@ -115,17 +68,6 @@ function cleanAnswer(a: any) {
     } catch { /* ignora */ }
   }
   return { answer_text: text, answer_json: jsonVal };
-}
-
-/** Conteúdo da questão sem nada que denuncie a resposta (tela da prova e tela de resultado antes da liberação). */
-function publicContent(content: Record<string, any>): Record<string, any> {
-  const out: Record<string, any> = {};
-  for (const [k, v] of Object.entries(content || {})) {
-    if (SECRET_KEY.test(k)) continue;
-    if (k === "options" || k === "alternatives") continue;
-    out[k] = v;
-  }
-  return out;
 }
 
 async function getUserIdFromRequest(req: Request): Promise<string | null> {
@@ -175,6 +117,15 @@ async function finalizeSession(supabase: any, sess: any, examId: string, payload
 
   const shuffleMap = (sess.shuffle_map || {}) as Record<string, string[]>;
 
+  // Ajustes de gabarito feitos pelo professor (anulação, resposta aceita) valem também para quem entrega depois
+  const overrides: Record<string, { mode: "annul" | "set_correct"; correct_letters: string[] | null }> = {};
+  const { data: overrideRows, error: ovErr } = await supabase
+    .from("exam_question_overrides")
+    .select("question_id, mode, correct_letters")
+    .eq("publication_id", sess.publication_id);
+  if (ovErr) console.warn("Não foi possível ler os ajustes de gabarito:", ovErr.message);
+  for (const o of overrideRows || []) overrides[o.question_id] = { mode: o.mode, correct_letters: o.correct_letters };
+
   let totalScore = 0;
   let maxScore = 0;
   let hasSubjective = false;
@@ -198,17 +149,22 @@ async function finalizeSession(supabase: any, sess: any, examId: string, payload
     let gradingStatus = "pending";
     const content = (bq?.content_json || {}) as Record<string, any>;
 
-    if (type === "multiple_choice" || type === "true_false") {
-      const correct = getCorrectLetter(content);
-      if (!correct) console.warn(`Questão ${eq.question_id} sem gabarito: nota 0.`);
-      const selected = type === "multiple_choice"
-        ? toOriginalLetter((answerJson as any)?.selected, shuffleMap[eq.question_id])
-        : norm((answerJson as any)?.selected);
-      isCorrect = correct ? correct === selected : false;
-      pointsEarned = isCorrect ? points : 0;
+    if (isObjectiveType(type)) {
+      // objetivas e associação são corrigidas aqui, em código, com os ajustes de gabarito da publicação
+      const graded = gradeObjective({
+        type,
+        content,
+        answerJson: answerJson as Record<string, any>,
+        shuffleMapForQuestion: shuffleMap[eq.question_id],
+        points,
+        override: overrides[eq.question_id],
+      });
+      if (graded.keyMissing) console.warn(`Questão ${eq.question_id} sem gabarito: nota 0.`);
+      isCorrect = graded.isCorrect;
+      pointsEarned = graded.pointsEarned;
       gradingStatus = "graded";
       totalScore += pointsEarned;
-    } else {
+    } else if (type === "open_ended") {
       hasSubjective = true;
     }
 
@@ -318,7 +274,7 @@ Deno.serve(async (req) => {
 
       const { data: pubs, error: pubErr } = await supabase
         .from("exam_publications")
-        .select("id, exam_id, user_id, time_limit_minutes, start_at, end_at, is_active, exams(title, class_id)")
+        .select("id, exam_id, user_id, time_limit_minutes, start_at, end_at, is_active, exams(title, class_id, deleted_at)")
         .eq("access_code", normalizedPin)
         .eq("is_active", true)
         .limit(2);
@@ -330,7 +286,8 @@ Deno.serve(async (req) => {
       if (pub.start_at && new Date(pub.start_at) > now) return json({ error: "Esta prova ainda não está disponível." }, 403);
       if (pub.end_at && new Date(pub.end_at) < now) return json({ error: "O prazo para esta prova já expirou." }, 403);
 
-      const exam = pub.exams as unknown as { title: string; class_id: string | null };
+      const exam = pub.exams as unknown as { title: string; class_id: string | null; deleted_at: string | null };
+      if (!exam || exam.deleted_at) return json({ error: "Esta prova não está mais disponível." }, 404);
       if (!exam?.class_id) return json({ error: "Esta prova não está vinculada a nenhuma turma." }, 400);
 
       // ilike com os curingas % e _ escapados: o e-mail tem de ser o do aluno, nunca um padrão
@@ -740,6 +697,16 @@ Deno.serve(async (req) => {
         .eq("session_id", sessionId)
         .order("created_at");
 
+      // Ajustes de gabarito (questão anulada, resposta aceita): o aluno só vê quando o gabarito foi liberado
+      const overrideByQuestion: Record<string, string> = {};
+      if (release.key) {
+        const { data: ovRows } = await supabase
+          .from("exam_question_overrides")
+          .select("question_id, mode")
+          .eq("publication_id", sess.publication_id);
+        for (const o of ovRows || []) overrideByQuestion[o.question_id] = o.mode;
+      }
+
       let totalEarned = 0;
       let totalMax = 0;
       const answers = (rows || []).map((a: any) => {
@@ -767,6 +734,7 @@ Deno.serve(async (req) => {
           teacher_score: release.key ? a.teacher_score : null,
           ai_feedback: release.comments ? a.ai_feedback : null,
           teacher_feedback: release.comments ? a.teacher_feedback : null,
+          override: release.key ? overrideByQuestion[a.question_id] || null : null,
           question_bank: a.question_bank ? { type: a.question_bank.type, content_json: content } : null,
         };
       });

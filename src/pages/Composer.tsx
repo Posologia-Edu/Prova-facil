@@ -45,6 +45,7 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import ExamSaveConfigDialog, { type ExamConfig } from "@/components/ExamSaveConfigDialog";
+import { fetchAllRows } from "@/lib/paginate";
 
 interface BankQuestion {
   id: string;
@@ -53,6 +54,8 @@ interface BankQuestion {
   difficulty: string;
   tags: string[];
   contentJson?: Record<string, any>;
+  /** Caso clínico (case_stem) a que a questão pertence. */
+  parentId?: string | null;
 }
 
 interface ExamQuestion {
@@ -134,15 +137,25 @@ export default function ComposerPage() {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) { setBankLoading(false); return; }
 
-    const { data } = await supabase
-      .from("question_bank")
-      .select("id, type, content_json, difficulty, tags")
-      .eq("user_id", user.user.id)
-      .is("deleted_at", null)
-      .order("created_at", { ascending: false });
+    // O Supabase corta em 1000 linhas: lê o banco inteiro, página por página
+    let rows: any[] = [];
+    try {
+      rows = await fetchAllRows<any>((from, to) =>
+        supabase
+          .from("question_bank")
+          .select("id, type, content_json, difficulty, tags, parent_id")
+          .eq("user_id", user.user.id)
+          .is("deleted_at", null)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to),
+      );
+    } catch {
+      toast.error("Não foi possível carregar todas as questões do banco. Recarregue a página.");
+    }
 
     setBankQuestions(
-      (data || []).map((q) => {
+      rows.map((q) => {
         const cj = q.content_json as any;
         return {
           id: q.id,
@@ -151,6 +164,7 @@ export default function ComposerPage() {
           difficulty: q.difficulty,
           tags: q.tags || [],
           contentJson: cj,
+          parentId: q.parent_id || null,
         };
       })
     );
@@ -214,23 +228,36 @@ export default function ComposerPage() {
       toast.info("Esta questão já está na prova.");
       return;
     }
+    // Questão filha de caso clínico: o caso-base entra junto (antes dela), senão o aluno veria a pergunta sem o texto de apoio
+    const toAdd: ExamQuestion[] = [];
+    if (question.parentId && !usedQuestionIds.has(question.parentId)) {
+      const parent = bankQuestions.find((b) => b.id === question.parentId);
+      if (parent) {
+        toAdd.push({
+          id: `eq-${Date.now()}-caso`,
+          questionId: parent.id,
+          title: parent.title,
+          type: parent.type,
+          points: 0,
+          contentJson: parent.contentJson,
+        });
+        toast.info("O caso clínico desta questão foi adicionado junto.");
+      } else {
+        toast.warning("Esta questão pertence a um caso clínico que não está mais no banco (talvez esteja na lixeira).");
+      }
+    }
+    toAdd.push({
+      id: `eq-${Date.now()}`,
+      questionId: question.id,
+      title: question.title,
+      type: question.type,
+      points: question.type === "case_stem" ? 0 : 1,
+      contentJson: question.contentJson,
+    });
     setSections((prev) =>
       prev.map((s) =>
         s.id === sectionId
-          ? {
-              ...s,
-              questions: [
-                ...s.questions,
-                {
-                  id: `eq-${Date.now()}`,
-                  questionId: question.id,
-                  title: question.title,
-                  type: question.type,
-                  points: question.type === "case_stem" ? 0 : 1,
-                  contentJson: question.contentJson,
-                },
-              ],
-            }
+          ? { ...s, questions: [...s.questions, ...toAdd] }
           : s
       )
     );
@@ -300,8 +327,34 @@ export default function ComposerPage() {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) { toast.error("Faça login primeiro."); return; }
 
+    // Pontos: só vale número maior que zero (o caso clínico não pontua)
+    const badPoints = sections.some((sec) => sec.questions.some((q) => q.type !== "case_stem" && !(Number.isFinite(q.points) && q.points > 0)));
+    if (badPoints) {
+      toast.error("Há questão com 0 ponto ou valor inválido. Cada questão precisa valer pelo menos 0,01.");
+      return;
+    }
+
+    // Só entram na prova as questões reais do banco (as de exemplo de template não têm id)
+    const isRealId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    const entries: { question_id: string; position: number; points: number; section_name: string }[] = [];
+    let skipped = 0;
+    let position = 0;
+    for (const section of sections) {
+      for (const q of section.questions) {
+        if (isRealId(q.questionId)) {
+          entries.push({ question_id: q.questionId, position, points: Math.round(q.points * 100) / 100, section_name: section.name });
+        } else skipped++;
+        position++;
+      }
+    }
+    if (entries.length === 0) {
+      toast.error("Adicione pelo menos uma questão do seu banco antes de salvar a prova.");
+      return;
+    }
+
     setSaving(true);
 
+    let createdExamId: string | null = null;
     try {
       // Create exam
       const { data: exam, error: examErr } = await supabase
@@ -325,29 +378,15 @@ export default function ComposerPage() {
         .select("id")
         .single();
 
-      if (examErr || !exam) throw examErr;
+      if (examErr || !exam) throw examErr || new Error("Prova não criada.");
+      createdExamId = exam.id;
 
-      // Insert exam questions
-      let position = 0;
-      let skipped = 0;
-      for (const section of sections) {
-        for (const q of section.questions) {
-          const isRealId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.questionId);
-          if (isRealId) {
-            await supabase.from("exam_questions").insert({
-              exam_id: exam.id,
-              question_id: q.questionId,
-              position,
-              points: q.points,
-              section_name: section.name,
-            });
-          }
-          else skipped++;
-          position++;
-        }
-      }
+      // Todas as questões num único insert: ou entram todas ou nenhuma (nunca uma prova pela metade)
+      const { error: eqErr } = await supabase
+        .from("exam_questions")
+        .insert(entries.map((e) => ({ exam_id: exam.id, ...e })));
+      if (eqErr) throw eqErr;
 
-      setExamId(exam.id);
       toast.success("Prova salva com sucesso! Ela aparecerá em 'Minhas Provas'.");
       if (skipped > 0) {
         toast.warning(`${skipped} questão(ões) de exemplo do template não foram salvas: só questões do seu Banco entram na prova.`);
@@ -363,7 +402,9 @@ export default function ComposerPage() {
       setExamId(null);
       setActiveSectionId(null);
     } catch (e) {
-      toast.error("Erro ao salvar prova.");
+      // não deixa prova vazia ou incompleta para trás
+      if (createdExamId) await supabase.from("exams").delete().eq("id", createdExamId);
+      toast.error("Não foi possível salvar a prova. Nada foi criado; tente de novo.");
     } finally {
       setSaving(false);
     }
@@ -765,11 +806,20 @@ export default function ComposerPage() {
                         <div className="flex items-center gap-1 shrink-0">
                           <Input
                             type="number"
-                            min={0}
+                            min={q.type === "case_stem" ? 0 : 0.01}
                             step={0.5}
-                            value={q.points}
-                            onChange={(e) => {
-                              const val = parseFloat(e.target.value) || 0;
+                            key={`${q.id}-${q.points}`}
+                            defaultValue={q.points}
+                            disabled={q.type === "case_stem"}
+                            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                            onBlur={(e) => {
+                              const raw = parseFloat(e.target.value.replace(",", "."));
+                              if (!Number.isFinite(raw) || raw <= 0) {
+                                toast.error("Os pontos precisam ser maiores que zero (mínimo 0,01).");
+                                e.target.value = String(q.points);
+                                return;
+                              }
+                              const val = Math.max(0.01, Math.round(raw * 100) / 100);
                               setSections((prev) =>
                                 prev.map((s) =>
                                   s.id === section.id

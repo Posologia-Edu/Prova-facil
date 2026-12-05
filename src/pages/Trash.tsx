@@ -41,6 +41,8 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllRows, chunk } from "@/lib/paginate";
+import { getQuestionUsage, getQuestionsUsage, isExamLockedError, type QuestionUsage } from "@/lib/question-usage";
 
 type TrashType = "question" | "exam" | "class" | "sct" | "kfe" | "sjt" | "progress_test" | "observation" | "osce" | "mock_trial" | "sim_anamnese" | "sim_soap" | "sim_reconciliation" | "sim_documentation" | "sim_medicine" | "sim_nursing" | "sim_dentistry" | "sim_nutrition" | "sim_physiotherapy" | "sim_biomedicine" | "custom_vp";
 
@@ -75,6 +77,8 @@ interface TrashItem {
   deletedAt: string;
   details?: string;
   rawData?: any;
+  /** Questão que foi substituída por uma versão nova (D5): continua guardada porque provas aplicadas a usam. */
+  superseded?: boolean;
 }
 
 const typeIcons: Record<string, typeof Library> = {
@@ -145,6 +149,8 @@ export default function TrashPage() {
   const [permanentDeleteId, setPermanentDeleteId] = useState<string | null>(null);
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<TrashItem | null>(null);
+  // Uso da questão que está para ser apagada de vez (provas e provas já aplicadas)
+  const [deleteUsage, setDeleteUsage] = useState<QuestionUsage | "loading" | "error" | null>(null);
 
   const fetchTrash = async () => {
     setLoading(true);
@@ -152,17 +158,28 @@ export default function TrashPage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
-      const [questionsRes, examsRes, classesRes, ...simpleRes] = await Promise.all([
-        supabase
-          .from("question_bank")
-          .select("id, content_json, type, tags, difficulty, bloom_level, deleted_at")
-          .eq("user_id", user.id)
-          .not("deleted_at", "is", null),
-        supabase
-          .from("exams")
-          .select("id, title, description, status, deleted_at, created_at")
-          .eq("user_id", user.id)
-          .not("deleted_at", "is", null),
+      // O Supabase corta em 1000 linhas: questões e provas são lidas página por página
+      const [questionRows, examRows, classesRes, ...simpleRes] = await Promise.all([
+        fetchAllRows<any>((from, to) =>
+          supabase
+            .from("question_bank")
+            .select("id, content_json, type, tags, difficulty, bloom_level, deleted_at, superseded_by")
+            .eq("user_id", user.id)
+            .not("deleted_at", "is", null)
+            .order("deleted_at", { ascending: false })
+            .order("id")
+            .range(from, to),
+        ),
+        fetchAllRows<any>((from, to) =>
+          supabase
+            .from("exams")
+            .select("id, title, description, status, deleted_at, created_at")
+            .eq("user_id", user.id)
+            .not("deleted_at", "is", null)
+            .order("deleted_at", { ascending: false })
+            .order("id")
+            .range(from, to),
+        ),
         supabase
           .from("classes")
           .select("id, name, description, semester, student_count, deleted_at")
@@ -179,7 +196,7 @@ export default function TrashPage() {
 
       const trashItems: TrashItem[] = [];
 
-      (questionsRes.data || []).forEach((q: any) => {
+      questionRows.forEach((q: any) => {
         const content = q.content_json || {};
         const name = extractQuestionName(content);
         const typeName = getQuestionTypeName(q.type);
@@ -195,10 +212,11 @@ export default function TrashPage() {
           deletedAt: q.deleted_at!,
           details: detailParts.join(" · "),
           rawData: q,
+          superseded: !!q.superseded_by,
         });
       });
 
-      (examsRes.data || []).forEach((e: any) => {
+      examRows.forEach((e: any) => {
         const detailParts: string[] = [];
         if (e.status) detailParts.push(e.status === "draft" ? "Rascunho" : e.status === "published" ? "Publicada" : e.status);
         if (e.description) detailParts.push(e.description.length > 60 ? e.description.substring(0, 60) + "..." : e.description);
@@ -267,12 +285,44 @@ export default function TrashPage() {
     toast.success("Item restaurado com sucesso!");
   };
 
+  // Ao abrir a confirmação de uma questão, descobre onde ela é usada
+  useEffect(() => {
+    const item = permanentDeleteId ? items.find((i) => i.id === permanentDeleteId) : null;
+    if (!item || item.type !== "question") { setDeleteUsage(null); return; }
+    let cancelled = false;
+    setDeleteUsage("loading");
+    getQuestionUsage(item.id)
+      .then((u) => { if (!cancelled) setDeleteUsage(u); })
+      .catch(() => { if (!cancelled) setDeleteUsage("error"); });
+    return () => { cancelled = true; };
+  }, [permanentDeleteId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handlePermanentDelete = async (id: string) => {
     const item = items.find((i) => i.id === id);
     if (!item) return;
+    if (item.type === "question") {
+      // confere de novo na hora de apagar (o uso pode ter mudado desde que o diálogo abriu)
+      try {
+        const usage = await getQuestionUsage(id);
+        if (usage.appliedExamIds.length > 0) {
+          setPermanentDeleteId(null);
+          toast.error("Esta questão está em prova já iniciada por alunos e não pode ser apagada de vez: apagar mudaria as notas dessa prova.");
+          return;
+        }
+      } catch {
+        toast.error("Não foi possível verificar o uso da questão. Nada foi apagado.");
+        return;
+      }
+    }
     const table = tableOf(item.type);
     const { error } = await (supabase as any).from(table).delete().eq("id", id);
-    if (error) { toast.error("Erro ao excluir item permanentemente."); return; }
+    if (error) {
+      setPermanentDeleteId(null);
+      toast.error(isExamLockedError(error)
+        ? "Esta questão está em prova já iniciada por alunos e não pode ser apagada de vez."
+        : "Erro ao excluir item permanentemente.");
+      return;
+    }
     setItems((prev) => prev.filter((i) => i.id !== id));
     setPermanentDeleteId(null);
     setPreviewItem(null);
@@ -283,15 +333,54 @@ export default function TrashPage() {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      await Promise.all([
-        supabase.from("question_bank").delete().eq("user_id", user.id).not("deleted_at", "is", null),
-        supabase.from("exams").delete().eq("user_id", user.id).not("deleted_at", "is", null),
-        supabase.from("classes").delete().eq("user_id", user.id).not("deleted_at", "is", null),
-        ...SIMPLE_TYPES.map((t) => (supabase as any).from(t.table).delete().eq("user_id", user.id).not("deleted_at", "is", null)),
-      ]);
-      setItems([]);
+
+      let deleted = 0;
+      let kept = 0;
+      let keptReason = "";
+      const removedIds = new Set<string>();
+
+      // Questões: não se apaga o que está em prova já iniciada por alunos (apagar mudaria as notas dela)
+      const questionIds = items.filter((i) => i.type === "question").map((i) => i.id);
+      if (questionIds.length > 0) {
+        const usage = await getQuestionsUsage(questionIds);
+        const protectedIds = new Set(questionIds.filter((id) => (usage[id]?.appliedExamIds.length || 0) > 0));
+        const deletable = questionIds.filter((id) => !protectedIds.has(id));
+        for (const ids of chunk(deletable, 100)) {
+          const { error } = await supabase.from("question_bank").delete().in("id", ids);
+          if (!error) {
+            ids.forEach((id) => removedIds.add(id));
+            deleted += ids.length;
+            continue;
+          }
+          // o lote falhou (ex.: uma questão ficou protegida no meio tempo): tenta uma a uma
+          for (const id of ids) {
+            const { error: oneErr } = await supabase.from("question_bank").delete().eq("id", id);
+            if (oneErr) { kept++; keptReason = isExamLockedError(oneErr) ? "usadas em prova já iniciada" : "erro ao apagar"; }
+            else { removedIds.add(id); deleted++; }
+          }
+        }
+        if (protectedIds.size > 0) { kept += protectedIds.size; keptReason = "usadas em prova já iniciada"; }
+      }
+
+      // Demais tipos
+      const others: { items: TrashItem[]; run: () => PromiseLike<{ error: any }> }[] = [
+        { items: items.filter((i) => i.type === "exam"), run: () => supabase.from("exams").delete().eq("user_id", user.id).not("deleted_at", "is", null) },
+        { items: items.filter((i) => i.type === "class"), run: () => supabase.from("classes").delete().eq("user_id", user.id).not("deleted_at", "is", null) },
+        ...SIMPLE_TYPES.map((t) => ({
+          items: items.filter((i) => i.type === t.type),
+          run: () => (supabase as any).from(t.table).delete().eq("user_id", user.id).not("deleted_at", "is", null) as PromiseLike<{ error: any }>,
+        })),
+      ].filter((o) => o.items.length > 0);
+      const results = await Promise.all(others.map((o) => Promise.resolve(o.run())));
+      results.forEach((res, i) => {
+        if (res.error) { kept += others[i].items.length; keptReason = keptReason || "erro ao apagar"; }
+        else { others[i].items.forEach((it) => removedIds.add(it.id)); deleted += others[i].items.length; }
+      });
+
+      setItems((prev) => prev.filter((i) => !removedIds.has(i.id)));
       setEmptyTrashOpen(false);
-      toast.success("Lixeira esvaziada.");
+      if (kept === 0) toast.success("Lixeira esvaziada.");
+      else toast.warning(`${deleted} item(ns) apagado(s) de vez; ${kept} ficaram na lixeira (${keptReason}).`);
     } catch {
       toast.error("Erro ao esvaziar lixeira.");
     }
@@ -463,6 +552,7 @@ export default function TrashPage() {
                   <p className="text-sm font-medium truncate">{item.name}</p>
                   <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                     <StatusBadge tone="neutral">{typeLabels[item.type]}</StatusBadge>
+                    {item.superseded && <StatusBadge tone="warn">versão anterior (substituída)</StatusBadge>}
                     {item.details && (
                       <span className="text-[11px] text-muted-foreground">{item.details}</span>
                     )}
@@ -597,12 +687,26 @@ export default function TrashPage() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               Esta ação não pode ser desfeita. O item será removido permanentemente e não poderá ser recuperado.
+              {deleteUsage === "loading" && <span className="mt-2 block text-xs">Verificando em quais provas a questão é usada…</span>}
+              {deleteUsage === "error" && <span className="mt-2 block text-xs">Não foi possível verificar o uso da questão.</span>}
+              {deleteUsage && typeof deleteUsage === "object" && deleteUsage.appliedExamIds.length > 0 && (
+                <span className="mt-2 block rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+                  Esta questão está em {deleteUsage.appliedExamIds.length} prova(s) já iniciada(s) por alunos ({deleteUsage.appliedExamIds.map((id) => deleteUsage.titles[id]).join(", ")}).
+                  Não pode ser apagada de vez: isso mudaria as notas. Restaure-a ou mantenha-a na lixeira.
+                </span>
+              )}
+              {deleteUsage && typeof deleteUsage === "object" && deleteUsage.appliedExamIds.length === 0 && deleteUsage.examIds.length > 0 && (
+                <span className="mt-2 block rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning-ink">
+                  Ela sairá de {deleteUsage.examIds.length} prova(s) que ainda não foram aplicadas ({deleteUsage.examIds.map((id) => deleteUsage.titles[id]).join(", ")}).
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deleteUsage === "loading" || (typeof deleteUsage === "object" && deleteUsage !== null && deleteUsage.appliedExamIds.length > 0)}
               onClick={() => permanentDeleteId && handlePermanentDelete(permanentDeleteId)}
             >
               Excluir Permanentemente
@@ -620,7 +724,7 @@ export default function TrashPage() {
               Esvaziar lixeira?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Todos os {items.length} itens serão excluídos permanentemente. Esta ação não pode ser desfeita.
+              Os {items.length} itens serão excluídos permanentemente. Esta ação não pode ser desfeita. Questões usadas em prova já iniciada por alunos são mantidas na lixeira.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

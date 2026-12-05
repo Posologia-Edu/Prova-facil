@@ -160,7 +160,11 @@ export default function ExamViewPage() {
 
   const handleDelete = async () => {
     if (!examId) return;
-    await supabase.from("exams").update({ deleted_at: new Date().toISOString() }).eq("id", examId);
+    const { error } = await supabase.from("exams").update({ deleted_at: new Date().toISOString() }).eq("id", examId);
+    if (error) { toast.error("Não foi possível excluir a prova."); return; }
+    // a prova na lixeira não pode continuar aceitando alunos pelo código
+    const { error: pubErr } = await supabase.from("exam_publications").update({ is_active: false }).eq("exam_id", examId);
+    if (pubErr) toast.warning("A prova foi para a lixeira, mas o código de acesso pode continuar ativo. Encerre a aplicação pelo Monitoramento.");
     toast.success("Prova movida para a lixeira.");
     navigate("/exams");
   };
@@ -170,14 +174,25 @@ export default function ExamViewPage() {
     const { data: user } = await supabase.auth.getUser();
     if (!user.user) return;
 
+    const { data: original } = await supabase
+      .from("exams")
+      .select("header_config_json, layout_config_json, proctoring_config, class_id, total_points")
+      .eq("id", examId)
+      .single();
+
     const { data } = await supabase
       .from("exams")
       .insert({
         user_id: user.user.id,
         title: `${examTitle} (cópia)`,
         status: "draft",
-        header_config_json: { institution: institutionName, professor: teacherName, examDate, instructions },
-      })
+        // copia o cabeçalho que está gravado (com as instruções preparatórias) e acerta só o que esta tela edita
+        header_config_json: { ...(((original as any)?.header_config_json as object) || {}), institution: institutionName, professor: teacherName, examDate, instructions },
+        layout_config_json: (original as any)?.layout_config_json ?? null,
+        proctoring_config: (original as any)?.proctoring_config ?? {},
+        class_id: (original as any)?.class_id ?? null,
+        total_points: (original as any)?.total_points ?? null,
+      } as any)
       .select("id")
       .single();
 
@@ -189,11 +204,17 @@ export default function ExamViewPage() {
       .eq("exam_id", examId);
 
     if (eqs && eqs.length > 0) {
-      await supabase.from("exam_questions").insert(
+      const { error: qErr } = await supabase.from("exam_questions").insert(
         eqs.map((q) => ({ exam_id: data.id, question_id: q.question_id, position: q.position, points: q.points, section_name: q.section_name }))
       );
+      if (qErr) {
+        await supabase.from("exams").delete().eq("id", data.id);
+        toast.error("Não foi possível copiar as questões; a cópia foi desfeita.");
+        return;
+      }
     }
     toast.success("Prova duplicada!");
+    navigate(`/exams/${data.id}/edit`);
   };
 
   const handleShareToMarketplace = async () => {
