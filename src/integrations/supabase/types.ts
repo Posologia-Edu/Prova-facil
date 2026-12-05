@@ -2580,6 +2580,9 @@ export type Database = {
           exam_id: string
           id: string
           is_active: boolean
+          release_comments: boolean
+          release_grade: boolean
+          release_key: boolean
           start_at: string | null
           time_limit_minutes: number
           updated_at: string
@@ -2593,6 +2596,9 @@ export type Database = {
           exam_id: string
           id?: string
           is_active?: boolean
+          release_comments?: boolean
+          release_grade?: boolean
+          release_key?: boolean
           start_at?: string | null
           time_limit_minutes?: number
           updated_at?: string
@@ -2605,6 +2611,9 @@ export type Database = {
           exam_id?: string
           id?: string
           is_active?: boolean
+          release_comments?: boolean
+          release_grade?: boolean
+          release_key?: boolean
           start_at?: string | null
           time_limit_minutes?: number
           updated_at?: string
@@ -2723,13 +2732,17 @@ export type Database = {
       }
       exam_sessions: {
         Row: {
+          blocked_at: string | null
+          clock_started_at: string | null
           created_at: string
           device_fingerprint: Json | null
           finished_at: string | null
           id: string
           max_score: number | null
+          paused_seconds: number
           photo_url: string | null
           publication_id: string
+          shuffle_map: Json | null
           started_at: string
           status: string
           student_email: string | null
@@ -2741,13 +2754,17 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          blocked_at?: string | null
+          clock_started_at?: string | null
           created_at?: string
           device_fingerprint?: Json | null
           finished_at?: string | null
           id?: string
           max_score?: number | null
+          paused_seconds?: number
           photo_url?: string | null
           publication_id: string
+          shuffle_map?: Json | null
           started_at?: string
           status?: string
           student_email?: string | null
@@ -2758,13 +2775,17 @@ export type Database = {
           violation_count?: number | null
         }
         Update: {
+          blocked_at?: string | null
+          clock_started_at?: string | null
           created_at?: string
           device_fingerprint?: Json | null
           finished_at?: string | null
           id?: string
           max_score?: number | null
+          paused_seconds?: number
           photo_url?: string | null
           publication_id?: string
+          shuffle_map?: Json | null
           started_at?: string
           status?: string
           student_email?: string | null
@@ -8442,6 +8463,7 @@ export type Database = {
         Args: { _role: Database["public"]["Enums"]["app_role"] }
         Returns: undefined
       }
+      bump_exam_violation: { Args: { _session: string }; Returns: number }
       copy_vp_seed_case: { Args: { _seed_id: string }; Returns: string }
       get_vp_case_public: {
         Args: { _patient_id: string }
