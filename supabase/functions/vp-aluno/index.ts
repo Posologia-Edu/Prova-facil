@@ -8,7 +8,7 @@
 //  estado          consulta periódica (no lugar do realtime): mensagens novas, encontro, status e funções do grupo
 //  mensagem        grava uma mensagem do chat na sessão primária
 //  avancar         passa para o encontro seguinte (em todas as sessões do grupo)
-//  consentimento   registra o consentimento de pesquisa (em todas as sessões do grupo)
+//  consentimento   registra o consentimento de pesquisa (individual: só a sessão do próprio aluno)
 //  funcoes_salvar  grava quem registra a ficha em um encontro
 //  ficha_ler / ficha_salvar   seções da ficha eletrônica
 //  mai             grava o MAI e conclui a sessão
@@ -256,7 +256,9 @@ serve(async (req) => {
       if (!primaria) return json({ error: "Erro ao criar sessão." }, 500);
 
       const { data: msgs } = await db.from("virtual_patient_messages").select(MSG_COLS).eq("session_id", primaria.id).order("created_at", { ascending: true });
-      const { data: cons } = await db.from("virtual_patient_sessions").select("research_consent").eq("id", primaria.id).maybeSingle();
+      // consentimento é individual: lê o da sessão do próprio aluno (não o da sessão primária do grupo)
+      const { data: cons } = await db.from("virtual_patient_sessions").select("research_consent")
+        .eq("class_virtual_patient_id", c.cvp.id).eq("student_email", c.email).order("created_at", { ascending: true }).limit(1).maybeSingle();
       const grupoEmails = grupoId ? emailsGrupo : [];
       return json({
         ok: true,
@@ -346,10 +348,14 @@ serve(async (req) => {
 
     if (action === "consentimento") {
       if (typeof b.accept !== "boolean") return json({ error: "Dados inválidos" }, 400);
+      // individual: só a sessão do próprio aluno. A recusa de qualquer integrante exclui o grupo na hora de analisar
+      // (ver _shared/research-access.ts).
+      const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim().slice(0, 64) || null;
       const { error } = await db.from("virtual_patient_sessions").update({
         research_consent: b.accept, research_consent_at: new Date().toISOString(),
         research_consent_version: typeof b.version === "string" ? b.version.slice(0, 20) : "1.0",
-      }).in("id", a.irmas);
+        research_consent_ip: ip,
+      }).eq("id", a.propria.id);
       if (error) return json({ error: error.message }, 500);
       return json({ ok: true });
     }

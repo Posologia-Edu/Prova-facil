@@ -4,6 +4,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { checkResearchAccess } from "../_shared/research-access.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -107,17 +108,16 @@ serve(async (req) => {
 
     for (const sid of sessionIds) {
       try {
+        if (typeof sid !== "string") { errors[String(sid)] = "id inválido"; continue; }
+        const acesso = await checkResearchAccess(admin, userId, sid);
+        if (!acesso.ok) { errors[sid] = acesso.motivo; continue; }
+
         const { data: session } = await admin
           .from("virtual_patient_sessions")
-          .select("id, patient_id, module, class_virtual_patient_id, group_id, student_email, student_name, research_consent")
+          .select("id, patient_id, module, class_virtual_patient_id, group_id, student_email, student_name")
           .eq("id", sid)
           .maybeSingle();
-
         if (!session) { errors[sid] = "sessão não encontrada"; continue; }
-        if (session.research_consent === false) {
-          errors[sid] = "estudante recusou consentimento LGPD";
-          continue;
-        }
 
         const { data: msgs } = await admin
           .from("virtual_patient_messages")
@@ -146,7 +146,6 @@ serve(async (req) => {
 
         const userMsg = `[SESSÃO]
 Paciente: ${session.patient_id} | Módulo: ${session.module}
-Estudante: ${session.student_name || "—"} (${session.student_email || "—"})
 
 [TRANSCRIPT COMPLETO]
 ${transcript}

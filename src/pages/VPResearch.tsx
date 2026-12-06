@@ -80,10 +80,12 @@ const empty = (sid: string): MetricRow => ({
 });
 
 function classifyIsc(score: number | null): string {
+  // mesma régua do servidor (vp-ai-idcg): Nulo / Baixo / Moderado / Alto
   if (score == null) return "—";
-  if (score < 2.0) return "Leve-Moderado";
-  if (score < 2.5) return "Moderado-Alto";
-  return "Alto";
+  if (score >= 2.5) return "Alto";
+  if (score >= 2.0) return "Moderado";
+  if (score > 0) return "Baixo";
+  return "Nulo";
 }
 function computeIdcg(m: MetricRow): number | null {
   const vs = [m.idcg_empathy, m.idcg_active_listening, m.idcg_reasoning, m.idcg_conduct, m.idcg_safety]
@@ -193,18 +195,27 @@ export default function VPResearch() {
     setLoading(false);
   };
 
+  // Grupos em que algum integrante recusou: a conversa em grupo contém as falas de todos, então o grupo todo fica fora.
+  const refusedGroups = useMemo(
+    () => new Set(sessions.filter((s) => s.group_id && s.research_consent === false).map((s) => s.group_id as string)),
+    [sessions]
+  );
+  const isEligible = (s: SessionRow) =>
+    s.research_consent === true && !(s.group_id && refusedGroups.has(s.group_id));
+
   const runCoherence = async () => {
-    if (!sessions.length) { toast.error("Nenhuma sessão para analisar"); return; }
+    const ids = sessions.filter(isEligible).map((s) => s.id);
+    if (!ids.length) { toast.error("Nenhuma sessão com consentimento para analisar"); return; }
     setComputingSim(true);
     try {
-      const ids = sessions.map((s) => s.id);
       const { data, error } = await supabase.functions.invoke("vp-compute-coherence", {
         body: { sessionIds: ids },
       });
       if (error) throw new Error(error.message);
+      const skipped = data?.errors ? Object.keys(data.errors).length : 0;
       toast.success("Coerência semântica calculada");
+      if (skipped) toast.warning(`${skipped} sessão(ões) ignoradas por falta de consentimento ou autorização`);
       await loadSessions();
-      void data;
     } catch (e: any) {
       toast.error(e.message || "Falha ao calcular coerência");
     } finally {
@@ -265,7 +276,7 @@ export default function VPResearch() {
     const cur = metrics[s.id] || empty(s.id);
     setEditing({ session: s, metric: { ...cur, unsafe_conducts: [...(cur.unsafe_conducts || [])] } });
     // Primeira avaliação da sessão: a IA já abre o formulário preenchido.
-    if (!metrics[s.id] && s.research_consent !== false) void fillWithAi(s);
+    if (!metrics[s.id] && isEligible(s)) void fillWithAi(s);
   };
 
   const saveMetric = async () => {
@@ -318,8 +329,9 @@ export default function VPResearch() {
   };
 
   const filteredSessions = useMemo(
-    () => onlyConsented ? sessions.filter((s) => s.research_consent === true) : sessions,
-    [sessions, onlyConsented]
+    () => onlyConsented ? sessions.filter(isEligible) : sessions,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessions, onlyConsented, refusedGroups]
   );
 
   const rowsForReport: VPResearchRow[] = useMemo(() => {
@@ -556,7 +568,9 @@ export default function VPResearch() {
                           {pat?.module && <div className="text-xs text-muted-foreground">{pat.module}</div>}
                         </TableCell>
                         <TableCell className="text-center">
-                          {s.research_consent === true ? (
+                          {s.research_consent === true && !isEligible(s) ? (
+                            <StatusBadge tone="bad" title="Um integrante do grupo recusou"><ShieldX className="h-3 w-3" />Grupo recusou</StatusBadge>
+                          ) : s.research_consent === true ? (
                             <StatusBadge tone="ok"><ShieldCheck className="h-3 w-3" />Sim</StatusBadge>
                           ) : s.research_consent === false ? (
                             <StatusBadge tone="bad"><ShieldX className="h-3 w-3" />Não</StatusBadge>
@@ -589,7 +603,7 @@ export default function VPResearch() {
                               size="sm"
                               variant="ghost"
                               onClick={() => runAiIdcg([s.id], s.id)}
-                              disabled={aiGrading !== null || s.research_consent === false}
+                              disabled={aiGrading !== null || !isEligible(s)}
                               title="Calcular IDCG automaticamente com IA usando a rubrica"
                               aria-label="Calcular IDCG com IA"
                             >
@@ -647,7 +661,7 @@ export default function VPResearch() {
                 variant="outline"
                 className="sm:mr-auto"
                 onClick={() => fillWithAi(editing.session)}
-                disabled={aiFilling || editing.session.research_consent === false}
+                disabled={aiFilling || !isEligible(editing.session)}
                 title="Relê toda a conversa e substitui os valores do formulário"
               >
                 <Bot className="h-4 w-4" /> {metrics[editing.session.id] ? "Reavaliar com IA" : "Preencher com IA"}

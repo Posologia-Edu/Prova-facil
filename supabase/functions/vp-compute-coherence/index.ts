@@ -5,6 +5,7 @@
 // vp_research_metrics for the caller (evaluator).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { checkResearchAccess } from "../_shared/research-access.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -90,7 +91,13 @@ serve(async (req) => {
     const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE);
     const results: Record<string, any> = {};
 
+    const errors: Record<string, string> = {};
+
     for (const sid of sessionIds) {
+      if (typeof sid !== "string") { errors[String(sid)] = "id inválido"; continue; }
+      const acesso = await checkResearchAccess(admin, userId, sid);
+      if (!acesso.ok) { errors[sid] = acesso.motivo; continue; }
+
       const { data: msgs } = await admin
         .from("virtual_patient_messages")
         .select("role, content, encounter, created_at")
@@ -139,12 +146,13 @@ serve(async (req) => {
         }
       }
 
-      const mean = sims.length ? sims.reduce((s, n) => s + n, 0) / sims.length : 0;
+      // Sem pares comparáveis não há coerência a medir: grava null, não 0 (0 pareceria "baixa coerência")
+      const mean = sims.length ? sims.reduce((s, n) => s + n, 0) / sims.length : null;
       results[sid] = {
         qr_pairs: pairs.length,
         comparable_pairs: comparable,
-        semantic_similarity_mean: Number(mean.toFixed(3)),
-        semantic_similarity_std: Number(std(sims).toFixed(3)),
+        semantic_similarity_mean: mean === null ? null : Number(mean.toFixed(3)),
+        semantic_similarity_std: sims.length ? Number(std(sims).toFixed(3)) : null,
         same_stage_similarity: sameStage.length
           ? Number((sameStage.reduce((s, n) => s + n, 0) / sameStage.length).toFixed(3))
           : null,
@@ -166,7 +174,7 @@ serve(async (req) => {
         );
     }
 
-    return new Response(JSON.stringify({ results }), {
+    return new Response(JSON.stringify({ results, errors }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e) {
