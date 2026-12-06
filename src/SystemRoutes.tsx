@@ -116,6 +116,8 @@ import StyleGuide, { StyleGuideApp } from "./pages/StyleGuide";
 import VPAnalytics from "./pages/VPAnalytics";
 import VPResearch from "./pages/VPResearch";
 import Features from "./pages/Features";
+import PesquisaEducacional from "./pages/PesquisaEducacional";
+import PesquisaEducacionalModulo from "./pages/PesquisaEducacionalModulo";
 import PublicPricing from "./pages/PublicPricing";
 import PublicContact from "./pages/PublicContact";
 import PublicDocumentation from "./pages/PublicDocumentation";
@@ -598,6 +600,8 @@ export default function SystemRoutes() {
       <Route path="/mock-trial/peer-eval/:token" element={<StudentA11yShell><MtPeerEvaluation /></StudentA11yShell>} />
       <Route path="/docs" element={<Documentation />} />
       <Route path="/funcionalidades" element={<Features />} />
+      <Route path="/pesquisa-educacional" element={<PesquisaEducacional />} />
+      <Route path="/pesquisa-educacional/:slug" element={<PesquisaEducacionalModulo />} />
       <Route path="/planos" element={<PublicPricing />} />
       <Route path="/contato-publico" element={<PublicContact />} />
       <Route path="/documentacao" element={<PublicDocumentation />} />
