@@ -260,10 +260,22 @@ export default function StudentExam() {
   }, [answers, sessionId, studentEmail]);
 
   const setAnswer = (questionId: string, text: string, json: Record<string, unknown> = {}) => {
-    setAnswers(prev => ({
-      ...prev,
-      [questionId]: { question_id: questionId, answer_text: text, answer_json: json },
-    }));
+    setAnswers(prev => {
+      // A confiança marcada pelo aluno acompanha a resposta: trocar a alternativa não apaga a confiança.
+      const confianca = (prev[questionId]?.answer_json as Record<string, unknown> | undefined)?.confidence;
+      return {
+        ...prev,
+        [questionId]: { question_id: questionId, answer_text: text, answer_json: confianca ? { ...json, confidence: confianca } : json },
+      };
+    });
+  };
+
+  // N2 (pesquisa): confiança do aluno na resposta, 1 baixa, 2 média, 3 alta. Só aparece quando o docente liga a opção na prova.
+  const setConfianca = (questionId: string, nivel: number) => {
+    setAnswers(prev => {
+      const atual = prev[questionId] || { question_id: questionId, answer_text: "", answer_json: {} };
+      return { ...prev, [questionId]: { ...atual, answer_json: { ...(atual.answer_json || {}), confidence: nivel } } };
+    });
   };
 
   const formatTime = (seconds: number) => {
@@ -596,6 +608,20 @@ export default function StudentExam() {
                     />
                   )}
                 </div>
+                {proctoringConfig.askConfidence && (currentQ.type === "multiple_choice" || currentQ.type === "true_false") && (
+                  <div className="border-t px-6 py-4">
+                    <p className="mb-2 text-sm text-muted-foreground">Quão confiante você está nesta resposta?</p>
+                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Confiança na resposta">
+                      {[[1, "Pouca"], [2, "Média"], [3, "Muita"]].map(([nivel, rotulo]) => {
+                        const marcado = (answers[currentQ.id]?.answer_json as Record<string, unknown> | undefined)?.confidence === nivel;
+                        return (
+                          <Button key={nivel as number} type="button" size="sm" variant={marcado ? "default" : "outline"} role="radio" aria-checked={marcado}
+                            onClick={() => setConfianca(currentQ.id, nivel as number)}>{rotulo}</Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

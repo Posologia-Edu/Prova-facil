@@ -9,6 +9,7 @@
 // Substitui as leituras e gravações diretas que a tela do aluno fazia nas tabelas simulation_*.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 import { computeFormScore } from "../_shared/form-score.ts";
 
 const corsHeaders = {
@@ -212,11 +213,13 @@ serve(async (req) => {
       return json({ error: "O professor entra pelo painel, com login." }, 403);
     }
 
+    if (action === "entrar") await registrarEvento(db, { modulo: "anamnese", salaId: sala.id, email: alvo, evento: "entrar", refType: "simulation_room", refId: sala.id });
     if (action === "entrar" || action === "estado") return json(await montarEstado(db, sala, eu));
 
     if (action === "pronto") {
       const { error } = await db.from("simulation_participants").update({ status: "ready" }).eq("id", eu.id);
       if (error) return json({ error: error.message }, 500);
+      await registrarEvento(db, { modulo: "anamnese", salaId: sala.id, email: alvo, evento: "pronto", refType: "simulation_room", refId: sala.id });
       return json({ ok: true });
     }
 
@@ -253,6 +256,7 @@ serve(async (req) => {
       is_makeup: !!rodada.is_makeup,
     });
     if (error) return json({ error: error.message }, 500);
+    await registrarEvento(db, { modulo: "anamnese", salaId: sala.id, email: alvo, evento: "enviar", refType: "simulation_round", refId: rodada.id, tamanho: JSON.stringify(answers).length, meta: { papel: minha.assigned_role } });
     return json({ ok: true });
   } catch (e) {
     console.error("sim-aluno error:", e);

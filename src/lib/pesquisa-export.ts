@@ -1,0 +1,127 @@
+import JSZip from "jszip";
+
+/** Resposta da função pesquisa-exportar. */
+export interface ExportResposta {
+  ok: boolean;
+  projeto: { titulo: string; parecer: string | null; aprovado_em: string; situacao: string; termo_versao: number };
+  gerado_em: string;
+  incluiu_texto: boolean;
+  limpeza_substituicoes: number;
+  alunos: { total: number; aceitos: number; recusaram: number; revogaram: number; pendentes: number };
+  exclusoes: Record<string, Record<string, number>>;
+  instrumentos: { chave: string; titulo: string; modulo: string; momentos: string[]; itens: { id: string; text: string; reverse?: boolean }[]; escala: number[]; rotulos: Record<string, string> | null; referencia: string | null; validada: boolean }[];
+  turmas: { modulos: string[]; condicao: string }[];
+  tabelas: Record<string, { colunas: string[]; linhas: unknown[][]; descricoes: Record<string, string> }>;
+}
+
+const csvCelula = (v: unknown): string => {
+  const s = v === null || v === undefined ? "" : String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+const csv = (colunas: string[], linhas: unknown[][]) => "\uFEFF" + [colunas, ...linhas].map((l) => l.map(csvCelula).join(",")).join("\r\n") + "\r\n";
+
+const MOTIVOS: Record<string, string> = {
+  antes_da_aprovacao_do_cep: "atividade anterior à data de aprovação do CEP",
+  sem_aceite_ou_revogado: "aluno sem aceite do termo vigente, ou que revogou",
+  integrante_sem_aceite: "algum integrante do grupo ou da dupla sem aceite ou com consentimento revogado",
+};
+
+export function dicionarioCsv(r: ExportResposta): string {
+  const linhas: unknown[][] = [];
+  for (const [tabela, t] of Object.entries(r.tabelas)) for (const c of t.colunas) linhas.push([`${tabela}.csv`, c, t.descricoes[c] || ""]);
+  return csv(["arquivo", "coluna", "descricao"], linhas);
+}
+
+export function leiame(r: ExportResposta): string {
+  const ex = Object.entries(r.exclusoes).flatMap(([mod, m]) => Object.entries(m).map(([mot, n]) => `- ${mod}: ${n} registro(s) fora, ${MOTIVOS[mot] || mot}`));
+  const tabelas = Object.entries(r.tabelas).map(([n, t]) => `- ${n}.csv: ${t.linhas.length} linha(s)`);
+  const instr = r.instrumentos.map((i) => `- ${i.titulo} (chave ${i.chave}; ${i.validada ? "validada, ver referência" : "instrumento do projeto, sem validação"})${i.referencia ? `: ${i.referencia}` : ""}`);
+  return `# Pacote de dados: ${r.projeto.titulo}
+
+Gerado em ${r.gerado_em}. Parecer do CEP: ${r.projeto.parecer || "não informado"}; aprovação em ${r.projeto.aprovado_em}. Termo de consentimento, versão ${r.projeto.termo_versao}.
+
+## Quem entra
+Alunos das turmas vinculadas: ${r.alunos.total}. Aceitaram a versão vigente do termo: ${r.alunos.aceitos}. Recusaram: ${r.alunos.recusaram}. Revogaram: ${r.alunos.revogaram}. Sem resposta: ${r.alunos.pendentes}.
+Só entram atividades de quem aceitou e não revogou, feitas a partir da data de aprovação do CEP. Em atividade de grupo ou dupla, todos os integrantes precisam ter aceitado.
+
+## Exclusões
+${ex.length ? ex.join("\n") : "- nenhum registro foi excluído por essas regras."}
+
+## Identificação
+Nomes e e-mails não aparecem. Cada aluno tem um código (id_pesq) calculado só para este projeto; o mesmo aluno tem outro código em outro projeto. Quem tem a chave do projeto e a lista de e-mails consegue refazer os códigos. Guarde este pacote como dado de pesquisa, não o publique como está.
+${r.incluiu_texto ? `\n## Texto livre\nO pacote inclui conversas e respostas escritas. Nomes e e-mails dos alunos e colegas das turmas foram trocados automaticamente por [NOME] e [EMAIL] (${r.limpeza_substituicoes} troca(s)). A limpeza não é perfeita: nomes de terceiros, apelidos e dados indiretos podem permanecer. Revise antes de compartilhar.\n` : "\n## Texto livre\nNão incluído: conversas e respostas escritas ficaram de fora, só tamanhos e metadados.\n"}
+## Arquivos
+${tabelas.join("\n")}
+- dicionario.csv: descrição de cada coluna
+- analise.R: script em R com as análises-base
+- metadados.json: dados deste pacote em formato de máquina
+
+## Instrumentos
+${instr.length ? instr.join("\n") : "- nenhum instrumento aplicado."}
+
+## Notas sobre as notas
+- nota_ia e nota_humana estão em 0 a 10. Em vp, nota_ia é a nota final antes de qualquer ajuste do docente e nota_humana é a nota vigente; se o docente não ajustou, as duas são iguais (ajustada_pelo_docente = FALSE) e isso NÃO prova concordância ativa.
+- Em doc, nota_ia é recalculada da resposta bruta da IA e dos critérios guardados; fica vazia quando os critérios não foram guardados.
+- Júri: a nota original da IA não é preservada quando o docente edita; use juri_avaliacoes só como nota vigente e como marca de edição.
+- O modelo de IA de cada correção está em ia_registros.csv e em pares_ia_humano.csv (provedor, modelo, rubrica_versao).
+`;
+}
+
+export function scriptR(r: ExportResposta): string {
+  const tem = (n: string) => !!r.tabelas[n]?.linhas.length;
+  return `# Análises-base do projeto "${r.projeto.titulo}"
+# Rode com a pasta do pacote como diretório de trabalho. Pacotes: readr, dplyr, tidyr, irr, ggplot2.
+suppressPackageStartupMessages({ library(readr); library(dplyr); library(tidyr) })
+ler <- function(f) if (file.exists(f)) read_csv(f, show_col_types = FALSE) else NULL
+
+# 1. Participantes por condição e semestre
+part <- ler("participantes.csv")
+if (!is.null(part)) print(part |> count(condicao_turma, semestre))
+${tem("pares_ia_humano") ? `
+# 2. Concordância IA x docente (E2)
+pares <- ler("pares_ia_humano.csv") |> filter(!is.na(nota_ia), !is.na(nota_humana))
+resumo <- pares |> group_by(modulo, provedor) |>
+  summarise(n = n(), vies = mean(nota_ia - nota_humana), dp_dif = sd(nota_ia - nota_humana),
+            lim_inf = vies - 1.96 * dp_dif, lim_sup = vies + 1.96 * dp_dif,
+            dentro_de_1 = mean(abs(nota_ia - nota_humana) <= 1),
+            rho = suppressWarnings(cor(nota_ia, nota_humana, method = "spearman")), .groups = "drop")
+print(resumo)
+# Correlação intraclasse (2 avaliadores, concordância absoluta), por módulo
+if (requireNamespace("irr", quietly = TRUE)) {
+  for (m in unique(pares$modulo)) {
+    d <- pares |> filter(modulo == m)
+    if (nrow(d) >= 5) { cat("\\nICC (", m, ")\\n"); print(irr::icc(cbind(d$nota_ia, d$nota_humana), model = "twoway", type = "agreement", unit = "single")$value) }
+  }
+}
+# Atenção: linhas com ajustada_pelo_docente == FALSE podem ser aceite sem revisão; faça também a análise só com as ajustadas.
+` : ""}${tem("instrumentos_escores") ? `
+# 3. Instrumentos antes e depois (escore por aluno)
+esc <- ler("instrumentos_escores.csv")
+largo <- esc |> select(id_pesq, instrumento, momento, escore) |> pivot_wider(names_from = momento, values_from = escore)
+if (all(c("pre", "pos") %in% names(largo))) {
+  for (i in unique(largo$instrumento)) {
+    d <- largo |> filter(instrumento == i, !is.na(pre), !is.na(pos))
+    if (nrow(d) >= 5) { cat("\\n", i, ": n =", nrow(d), "\\n"); print(wilcox.test(d$pos, d$pre, paired = TRUE, exact = FALSE)) }
+  }
+}
+` : ""}${tem("eventos") ? `
+# 4. Eventos: passos por aluno e módulo
+ev <- ler("eventos.csv")
+print(ev |> count(modulo, evento) |> arrange(modulo, desc(n)))
+# Para ENA ou análise de padrões sequenciais, use id_pesq, modulo, evento e em (ordenados por tempo).
+` : ""}${tem("vp_mensagens") ? `
+# 5. Paciente virtual: tamanho das falas do aluno por sessão
+msg <- ler("vp_mensagens.csv")
+print(msg |> filter(papel == "user") |> group_by(sessao_id) |> summarise(falas = n(), caracteres_medios = mean(caracteres)))
+` : ""}`;
+}
+
+export async function montarZip(r: ExportResposta): Promise<Blob> {
+  const zip = new JSZip();
+  for (const [nome, t] of Object.entries(r.tabelas)) zip.file(`${nome}.csv`, csv(t.colunas, t.linhas));
+  zip.file("dicionario.csv", dicionarioCsv(r));
+  zip.file("LEIA-ME.md", leiame(r));
+  zip.file("analise.R", scriptR(r));
+  zip.file("metadados.json", JSON.stringify({ projeto: r.projeto, gerado_em: r.gerado_em, incluiu_texto: r.incluiu_texto, alunos: r.alunos, exclusoes: r.exclusoes, instrumentos: r.instrumentos, turmas: r.turmas }, null, 2));
+  return zip.generateAsync({ type: "blob" });
+}

@@ -19,6 +19,7 @@
 // estiverem na turma da sala.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -68,6 +69,19 @@ async function autoriza(c: any, sessionId: unknown) {
     irmas = (g || []).map((s: any) => s.id);
   }
   return { propria, alvo, irmas };
+}
+
+// Log de eventos de pesquisa (só grava para aluno elegível; nunca derruba a ação). Em sessão de grupo, todos precisam ter aceitado.
+async function evento(c: any, a: any, ev: string, extra: { tamanho?: number; meta?: Record<string, unknown> } = {}) {
+  let grupoEmails: string[] | undefined;
+  if (a?.irmas?.length > 1) {
+    const { data } = await c.db.from("virtual_patient_sessions").select("student_email").in("id", a.irmas);
+    grupoEmails = (data || []).map((r: any) => norm(r.student_email)).filter(Boolean);
+  }
+  await registrarEvento(c.db, {
+    modulo: "vp", classId: c.cvp.class_id, email: c.email, grupoEmails, evento: ev,
+    refType: "virtual_patient_session", refId: a?.alvo?.id, tamanho: extra.tamanho, meta: extra.meta,
+  });
 }
 
 // Decide a entrada do aluno a partir do PIN (tela de login). Devolve { encontrado:false } se o PIN não é de paciente virtual.
@@ -260,6 +274,10 @@ serve(async (req) => {
       const { data: cons } = await db.from("virtual_patient_sessions").select("research_consent")
         .eq("class_virtual_patient_id", c.cvp.id).eq("student_email", c.email).order("created_at", { ascending: true }).limit(1).maybeSingle();
       const grupoEmails = grupoId ? emailsGrupo : [];
+      await registrarEvento(c.db, {
+        modulo: "vp", classId: c.cvp.class_id, email: c.email, grupoEmails: grupoEmails.length > 1 ? grupoEmails : undefined,
+        evento: "entrar", refType: "virtual_patient_session", refId: primaria.id,
+      });
       return json({
         ok: true,
         sala: salaPub,
@@ -332,6 +350,7 @@ serve(async (req) => {
       if (role === "user") { linha.author_email = c.email; linha.author_name = c.eu.name || null; }
       const { error } = await db.from("virtual_patient_messages").insert(linha);
       if (error && error.code !== "23505") return json({ error: error.message }, 500);
+      if (!error) await evento(c, a, role === "user" ? "mensagem_aluno" : "resposta_paciente", { tamanho: content.length, meta: { encounter } });
       return json({ ok: true });
     }
 
@@ -343,6 +362,7 @@ serve(async (req) => {
       if (atual !== para - 1) return json({ ok: true, encounter: atual, jaAvancou: true });
       const { error } = await db.from("virtual_patient_sessions").update({ current_encounter: para }).in("id", a.irmas);
       if (error) return json({ error: error.message }, 500);
+      await evento(c, a, "avancar_encontro", { meta: { para } });
       return json({ ok: true, encounter: para });
     }
 
@@ -389,12 +409,14 @@ serve(async (req) => {
         updated_by_email: c.email, updated_by_name: c.eu.name || c.email, updated_at: new Date().toISOString(),
       }, { onConflict: "session_id,encounter,section_key" });
       if (error) return json({ error: error.message }, 500);
+      await evento(c, a, "ficha_salvar", { tamanho: content.length, meta: { encounter, secao: section_key } });
       return json({ ok: true });
     }
 
     if (action === "concluir") {
       const { error } = await db.from("virtual_patient_sessions").update({ status: "completed" }).eq("id", sid);
       if (error) return json({ error: error.message }, 500);
+      await evento(c, a, "concluir");
       return json({ ok: true });
     }
 
@@ -410,6 +432,7 @@ serve(async (req) => {
       }
       const { error: e2 } = await db.from("virtual_patient_sessions").update({ status: "completed", mai_answers_json: mai_json }).eq("id", sid);
       if (e2) return json({ error: e2.message }, 500);
+      await evento(c, a, "mai");
       return json({ ok: true });
     }
 

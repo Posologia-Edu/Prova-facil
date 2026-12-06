@@ -8,6 +8,8 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, getUserId, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { chaveConfigurada, pseudonimo } from "../_shared/pseudonimo.ts";
 import { decisaoDoAluno, normEmail, termoVigente } from "../_shared/research-project.ts";
+import { MODELOS } from "../_shared/pesquisa-instrumentos.ts";
+import { MODULOS_PESQUISA } from "../_shared/pesquisa-credencial.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -17,7 +19,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MODULOS = ["vp", "juri", "soap", "recon", "doc", "osce", "prova"];
+const MODULOS = ["vp", "anamnese", "soap", "recon", "doc", "juri", "osce", "prova"];
 const clip = (v: unknown, n: number) => (typeof v === "string" ? v.trim().slice(0, n) : "");
 
 const MODELO_TERMO = `TERMO DE CONSENTIMENTO LIVRE E ESCLARECIDO
@@ -80,10 +82,11 @@ serve(async (req) => {
     const b = await req.json().catch(() => ({}));
     const action = String(b.action || "");
     const projectId = typeof b.project_id === "string" && UUID.test(b.project_id) ? b.project_id : null;
-    const exigeProjeto = !["listar", "criar", "turmas_disponiveis", "termo_modelo", "verificar_chave"].includes(action);
+    const exigeProjeto = !["listar", "criar", "turmas_disponiveis", "termo_modelo", "verificar_chave", "instrumento_modelos"].includes(action);
     if (exigeProjeto && !projectId) return json({ error: "project_id inválido" }, 400);
 
     if (action === "termo_modelo") return json({ modelo: MODELO_TERMO });
+    if (action === "instrumento_modelos") return json({ modelos: MODELOS });
 
     if (action === "verificar_chave") {
       const c = chaveConfigurada();
@@ -127,7 +130,15 @@ serve(async (req) => {
       const { data: nomes } = ids.length ? await db.from("classes").select("id, name").in("id", ids) : { data: [] };
       const nome = new Map((nomes || []).map((c: any) => [c.id, c.name]));
       const { data: termos } = await db.from("research_terms").select("id, version, body, created_at, published_at").eq("project_id", projectId).order("version", { ascending: false });
+      const { data: instr } = await db.from("research_instruments").select("*").eq("project_id", projectId).order("created_at");
+      const { data: resps } = await db.from("research_instrument_responses").select("instrument_id, moment").eq("project_id", projectId);
+      const respondidos: Record<string, { pre: number; pos: number }> = {};
+      for (const r of resps || []) {
+        const c = (respondidos[r.instrument_id] ||= { pre: 0, pos: 0 });
+        if (r.moment === "pre") c.pre++; else c.pos++;
+      }
       return json({
+        instrumentos: (instr || []).map((i: any) => ({ ...i, respostas: respondidos[i.id] || { pre: 0, pos: 0 } })),
         projeto: proj,
         turmas: (turmas || []).map((t: any) => ({ ...t, class_name: nome.get(t.class_id) || "" })),
         termos: termos || [],
@@ -194,6 +205,53 @@ serve(async (req) => {
       const classId = typeof b.class_id === "string" && UUID.test(b.class_id) ? b.class_id : null;
       if (!classId) return json({ error: "class_id inválido" }, 400);
       await db.from("research_project_classes").delete().eq("project_id", projectId).eq("class_id", classId);
+      return json({ ok: true });
+    }
+
+    if (action === "instrumento_salvar") {
+      if (proj.status === "encerrado") return json({ error: "Projeto encerrado" }, 409);
+      const key = clip(b.key, 60).replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+      const title = clip(b.title, 200);
+      if (!key || !title) return json({ error: "Informe o título do instrumento" }, 400);
+      const modulo = String(b.module || "");
+      if (!(MODULOS_PESQUISA as readonly string[]).includes(modulo)) return json({ error: "Módulo inválido para instrumento" }, 400);
+      const moments = [...new Set((Array.isArray(b.moments) ? b.moments : []).map(String).filter((m: string) => m === "pre" || m === "pos"))] as string[];
+      if (!moments.length) return json({ error: "Escolha ao menos um momento (antes ou depois)" }, 400);
+      const smin = Number(b.scale_min), smax = Number(b.scale_max);
+      if (!Number.isInteger(smin) || !Number.isInteger(smax) || smin < 0 || smax > 10 || smax - smin < 1) return json({ error: "Escala inválida" }, 400);
+      const brutos = Array.isArray(b.items) ? b.items : [];
+      const items = brutos.map((it: any) => ({ text: clip(it?.text, 400), reverse: it?.reverse === true })).filter((it: any) => it.text)
+        .slice(0, 60).map((it: any, i: number) => ({ id: `i${i + 1}`, text: it.text, reverse: it.reverse }));
+      if (!items.length) return json({ error: "Inclua ao menos uma afirmação" }, 400);
+      const labels: Record<string, string> = {};
+      if (b.scale_labels && typeof b.scale_labels === "object") {
+        for (const [k, v] of Object.entries(b.scale_labels as Record<string, unknown>)) if (typeof v === "string" && v.trim()) labels[String(k)] = v.trim().slice(0, 60);
+      }
+      // "validada" só vale para escala de biblioteca com a quantidade de itens do original; qualquer outra coisa é instrumento do projeto.
+      const modelo = MODELOS.find((m) => m.key === key);
+      const esperado = key === "sus_pt_br" ? 10 : key === "nln_satisfacao_autoconfianca" ? 13 : -1;
+      const validated = !!modelo?.validated && items.length === esperado;
+      const { data: ja } = await db.from("research_instruments").select("id").eq("project_id", projectId).eq("key", key).maybeSingle();
+      if (ja) {
+        const { count } = await db.from("research_instrument_responses").select("id", { count: "exact", head: true }).eq("instrument_id", ja.id);
+        if ((count || 0) > 0) return json({ error: "Este instrumento já tem respostas e não pode mais ser alterado." }, 409);
+      }
+      const linha = {
+        project_id: projectId, key, title, instructions: clip(b.instructions, 1000) || null, items,
+        scale_min: smin, scale_max: smax, scale_labels: labels, module: modulo, moments,
+        source: clip(b.source, 600) || null, validated,
+      };
+      const { error } = await db.from("research_instruments").upsert(linha, { onConflict: "project_id,key" });
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true, validated });
+    }
+
+    if (action === "instrumento_remover") {
+      const id = typeof b.instrument_id === "string" && UUID.test(b.instrument_id) ? b.instrument_id : null;
+      if (!id) return json({ error: "instrument_id inválido" }, 400);
+      const { count } = await db.from("research_instrument_responses").select("id", { count: "exact", head: true }).eq("instrument_id", id);
+      if ((count || 0) > 0) return json({ error: "Este instrumento já tem respostas e não pode ser removido." }, 409);
+      await db.from("research_instruments").delete().eq("id", id).eq("project_id", projectId);
       return json({ ok: true });
     }
 

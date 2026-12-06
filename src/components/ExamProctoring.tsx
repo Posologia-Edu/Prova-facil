@@ -19,6 +19,8 @@ export interface ProctoringConfig {
   photoRetentionDays?: number;
   watermark?: boolean;
   maxViolations?: number;
+  /** Pesquisa (N2): pede ao aluno a confiança em cada questão objetiva. */
+  askConfidence?: boolean;
 }
 
 interface ExamProctoringProps {

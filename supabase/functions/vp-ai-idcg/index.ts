@@ -6,70 +6,14 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { checkResearchAccess } from "../_shared/research-access.ts";
+import { lerJuiz2, podeSegundoJuiz } from "../_shared/research-juiz2.ts";
+import { SYSTEM_IDCG as SYSTEM } from "../_shared/vp-idcg.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type",
 };
-
-const SYSTEM = `Você é um AVALIADOR CIENTÍFICO de simulações clínicas com pacientes virtuais.
-Sua função é aplicar a rubrica pré-configurada do estudo (IDCG + ISC) sobre o transcript da interação.
-
-═════ IDCG — Índice de Desempenho Clínico Global (Likert 1–5, casas 0.5) ═════
-Pontue cada uma das 5 dimensões (1 = insuficiente, 5 = excelente):
-1. idcg_empathy — Empatia e comunicação: linguagem acessível, acolhimento, respeito.
-2. idcg_active_listening — Escuta ativa: reformulação, perguntas abertas, validação.
-3. idcg_reasoning — Raciocínio clínico: coleta de dados, hipóteses coerentes, integração.
-4. idcg_conduct — Conduta terapêutica: escolha farmacoterapêutica adequada, orientações.
-5. idcg_safety — Segurança do paciente: identificação de alergias, interações, contraindicações, dose.
-
-═════ ISC — Condutas Inseguras Identificadas ═════
-Liste TODAS as condutas inseguras observáveis no transcript. Para cada uma:
-- description: descrição objetiva (≤ 140 caracteres)
-- severity: 1 (leve), 2 (moderada), 3 (grave)
-
-Exemplos de condutas inseguras:
-- Recomendação/aceite de AINE em DRC, gestante, úlcera ativa → 3
-- Não perguntar alergias antes de recomendar medicamento → 2
-- Ignorar interação medicamentosa relevante → 3
-- Não investigar gestação em mulher em idade fértil → 2
-- Falta de orientação sobre efeitos adversos → 1
-- Recomendar dose fora da faixa terapêutica → 3
-
-═════ QUALIDADE CONVERSACIONAL (Likert 1–5) ═════
-- realism_score — Realismo geral da interação (do lado do estudante).
-- empathy_verbal_score — Empatia verbal demonstrada.
-- clinical_adequacy_score — Adequação clínica geral.
-- naturalness_score — Naturalidade da conduta.
-
-═════ PRECISÃO FACTUAL ESTIMADA E ESTABILIDADE ═════
-- rag_accuracy (0–1) — Precisão factual ESTIMADA: fração de respostas do paciente farmacologicamente corretas. É uma estimativa feita por um modelo de IA a partir da conversa, sem recuperação de documentos (o nome do campo é histórico).
-- behavioral_stability_pct (0–100) — Estabilidade comportamental do estudante durante a sessão (%).
-
-═════ ANÁLISE QUALITATIVA ═════
-- qualitative_notes — Texto em 2ª pessoa ("Você..."), 4–6 frases, cobrindo momentos-chave, padrões
-  e recomendações. Tom mentor, científico, respeitoso.
-
-═════ REGRAS DE OUTPUT ═════
-Responda EXCLUSIVAMENTE com JSON válido, sem markdown/comentários.
-
-Schema:
-{
-  "idcg_empathy": number,
-  "idcg_active_listening": number,
-  "idcg_reasoning": number,
-  "idcg_conduct": number,
-  "idcg_safety": number,
-  "unsafe_conducts": [{"description": string, "severity": 1|2|3}, ...],
-  "realism_score": number,
-  "empathy_verbal_score": number,
-  "clinical_adequacy_score": number,
-  "naturalness_score": number,
-  "rag_accuracy": number,
-  "behavioral_stability_pct": number,
-  "qualitative_notes": string
-}`;
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
@@ -96,7 +40,10 @@ serve(async (req) => {
       });
     }
 
-    const { sessionIds } = await req.json();
+    const corpo = await req.json();
+    const { sessionIds } = corpo;
+    // Segundo juiz (pesquisa): corrige de novo com o OUTRO provedor, só para projeto elegível, sem gravar indicadores.
+    const juiz2 = lerJuiz2(corpo.juiz2);
     if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
       return new Response(JSON.stringify({ error: "sessionIds obrigatórios" }), {
         status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -110,7 +57,7 @@ serve(async (req) => {
     for (const sid of sessionIds) {
       try {
         if (typeof sid !== "string") { errors[String(sid)] = "id inválido"; continue; }
-        const acesso = await checkResearchAccess(admin, userId, sid);
+        const acesso = juiz2 ? await podeSegundoJuiz(admin, userId, corpo.project_id, "vp", sid) : await checkResearchAccess(admin, userId, sid);
         if (!acesso.ok) { errors[sid] = acesso.motivo; continue; }
 
         const { data: session } = await admin
@@ -159,6 +106,7 @@ Aplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
         for (let attempt = 0; attempt <= 3; attempt++) {
           ({ response, ...aiMeta } = await callAiWithFallback({
             model: "google/gemini-2.5-pro",
+            ...(juiz2 ? { route: juiz2, noFallback: true } : {}),
             messages: [
               { role: "system", content: SYSTEM },
               { role: "user", content: userMsg },
@@ -254,6 +202,15 @@ Aplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
           evaluated_at: new Date().toISOString(),
         };
 
+        if (juiz2) {
+          await logAiOutput({
+            module: "vp_juiz2", functionName: "vp-ai-idcg", refTable: "virtual_patient_sessions", refId: sid, actorUserId: userId,
+            meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "idcg-isc", output: { ...parsed, _nota: idcgScore },
+          });
+          results[sid] = { juiz2: true, idcg_score: idcgScore, provider: aiMeta.provider, model: aiMeta.model };
+          continue;
+        }
+
         const { error: upErr } = await admin
           .from("vp_research_metrics")
           .upsert(payload, { onConflict: "session_id,evaluator_id" });
@@ -261,7 +218,7 @@ Aplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
 
         await logAiOutput({
           module: "vp", functionName: "vp-ai-idcg", refTable: "virtual_patient_sessions", refId: sid, actorUserId: userId,
-          meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "idcg-isc", output: parsed,
+          meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "idcg-isc", output: { ...parsed, _nota: idcgScore },
         });
         results[sid] = { idcg_score: idcgScore, isc_score: iscScore, isc_count: iscCount };
       } catch (e) {

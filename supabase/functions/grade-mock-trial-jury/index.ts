@@ -9,6 +9,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { forbidden, getUserId, unauthorized } from "../_shared/auth-guard.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput } from "../_shared/ai-output-log.ts";
+import { lerJuiz2, podeSegundoJuiz } from "../_shared/research-juiz2.ts";
 import { AI_ADVOCACY_CRITERIA, SCORE_BANDS, weightedCriteriaScore } from "../_shared/mock-trial-rubrics.ts";
 import { DATA_NOTICE, formatResponses, rubricToPrompt, saveAiEvaluations, validateEvaluationCall } from "../_shared/mock-trial-ai.ts";
 
@@ -44,7 +45,9 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { session_id } = await req.json();
+    const corpo = await req.json();
+    const { session_id } = corpo;
+    const juiz2 = lerJuiz2(corpo.juiz2);
     if (!session_id) {
       return new Response(JSON.stringify({ error: "session_id obrigatório" }), {
         status: 400,
@@ -72,6 +75,10 @@ Deno.serve(async (req) => {
     // Só o professor dono do júri pode pedir a avaliação (o identificador da sessão é visível ao aluno)
     const { data: dono } = await sb.from("mock_trials").select("user_id").eq("id", caseRow.mock_trial_id).maybeSingle();
     if (!dono || dono.user_id !== uid) return forbidden(corsHeaders);
+    if (juiz2) {
+      const v = await podeSegundoJuiz(sb, uid, corpo.project_id, "juri", String(session_id));
+      if (!v.ok) return new Response(JSON.stringify({ error: `Segundo juiz não permitido: ${v.motivo}.` }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
 
     // Atribuições e grupos
     const { data: assignments } = await sb
@@ -172,6 +179,7 @@ Retorne via tool call sua avaliação estruturada.`;
 
     const { response: aiResp, provider, model, fallbackReason } = await callAiWithFallback({
       model: "pro",
+      ...(juiz2 ? { route: juiz2, noFallback: true } : {}),
       messages: [
         {
           role: "system",
@@ -270,6 +278,15 @@ Retorne via tool call sua avaliação estruturada.`;
       },
     ];
 
+    // Segundo juiz (pesquisa): só registra a nota do outro provedor, sem mexer nas avaliações do júri.
+    if (juiz2) {
+      await logAiOutput({
+        module: "juri_juiz2", functionName: "grade-mock-trial-jury", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
+        meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia desempenhos de Júri Simulado clínico de forma rigorosa, justa e baseada em evidências.", input: prompt,
+        rubricVersion: "juri_advocacia", output: { ...raw, _nota: { prosecution: prosecution.score, defense: defense.score } },
+      });
+      return new Response(JSON.stringify({ ok: true, juiz2: true, nota: { prosecution: prosecution.score, defense: defense.score }, provider, model }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
     await saveAiEvaluations(sb, rows, { provider, model });
     await logAiOutput({
       module: "juri", functionName: "grade-mock-trial-jury", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,

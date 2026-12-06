@@ -8,6 +8,7 @@
 // O gabarito nunca sai daqui. A prescrição fica numa tabela privada e só passa por aqui.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, forbidden } from "../_shared/auth-guard.ts";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 import { pacienteVirtualDoSoap } from "../_shared/soap-vp.ts";
 
@@ -126,6 +127,10 @@ serve(async (req) => {
     }
 
     if (resp?.submitted_at) return json({ error: "A resposta desta dupla já foi enviada." }, 409);
+    const evDupla = (ev: string, extra: { tamanho?: number } = {}) => registrarEvento(db, {
+      modulo: "recon", salaId: sala.id, email, evento: ev, refType: "reconciliation_room", refId: sala.id, tamanho: extra.tamanho,
+      grupoEmails: (partes as any[]).filter((p: any) => p.pair_index === eu.pair_index && p.pair_index >= 0).map((p: any) => p.student_email),
+    });
 
     if (action === "importar_soap") {
       if (resp?.bpmh_submitted_at) return json({ error: "A BPMH já foi enviada e está travada." }, 409);
@@ -147,6 +152,7 @@ serve(async (req) => {
         .slice(0, 12)
         .map((r: string[]) => [txt(r[0]), txt(r[2]), "", txt(r[3])]);
       if (!linhas.length) return json({ error: "A tabela de farmacoterapia do seu SOAP está vazia." }, 409);
+      await evDupla("importar_soap");
       return json({ linhas });
     }
 
@@ -179,6 +185,7 @@ serve(async (req) => {
           return json({ bpmh_enviada: true, bpmh: dele?.bpmh_json ?? bpmh, prescricao });
         }
       }
+      await evDupla("enviar_bpmh", { tamanho: JSON.stringify(bpmh).length });
       return json({ bpmh_enviada: true, bpmh, prescricao });
     }
 
@@ -192,6 +199,7 @@ serve(async (req) => {
     }).eq("id", resp.id);
     if (error) return json({ error: error.message }, 500);
     await db.from("reconciliation_participants").update({ status: "done" }).eq("room_id", sala.id).eq("pair_index", eu.pair_index);
+    await evDupla("enviar_final", { tamanho: JSON.stringify(final).length });
     return json({ ok: true });
   } catch (e) {
     console.error("recon-v2-aluno error:", e);

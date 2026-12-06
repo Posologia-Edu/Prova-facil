@@ -9,6 +9,7 @@
 // MESMO professor da sala SOAP (antes varria as últimas 500 pessoas de todas as salas).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
@@ -113,6 +114,7 @@ serve(async (req) => {
     if ((action === "enviar_soap" || action === "enviar_avaliacao") && !salaAceitaEnvio(sala)) return json({ error: MSG_SALA_ENCERRADA }, 409);
 
     if (action === "entrar") {
+      await registrarEvento(db, { modulo: "soap", salaId: sala.id, email, evento: "entrar", refType: "soap_room", refId: sala.id });
       if (eu.status === "waiting") await db.from("soap_participants").update({ status: "joined" }).eq("id", eu.id);
 
       // Paciente reserva: quem faltou à anamnese recebe a ficha de atendimento do caso que o professor escolheu, no lugar do registro.
@@ -210,6 +212,7 @@ serve(async (req) => {
       await db.from("soap_participants").update({ status: "submitted" }).eq("id", eu.id);
       if (solo) await db.from("soap_participants").update({ status: "done" }).eq("id", eu.id);
       else if (partnerAbsent) await db.from("soap_participants").update({ status: "awaiting_teacher_peer" }).eq("id", eu.id);
+      if (!jaEnviado) await registrarEvento(db, { modulo: "soap", salaId: sala.id, email, evento: "enviar_soap", refType: "soap_response", refId: responseId || undefined, tamanho: JSON.stringify(answers).length });
       return json({ ok: true, response_id: responseId, ja_enviado: jaEnviado, partner_absent: partnerAbsent, solo });
     }
 
@@ -227,6 +230,7 @@ serve(async (req) => {
       if ((error as any).code === "23505") return json({ ok: true, ja_enviado: true });
       return json({ error: error.message }, 500);
     }
+    await registrarEvento(db, { modulo: "soap", salaId: sala.id, email, evento: "enviar_avaliacao_colega", refType: "soap_room", refId: sala.id });
     return json({ ok: true, ja_enviado: false });
   } catch (e) {
     console.error("soap-aluno error:", e);

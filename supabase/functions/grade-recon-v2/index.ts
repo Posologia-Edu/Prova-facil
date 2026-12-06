@@ -4,6 +4,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
+import { lerJuiz2, podeSegundoJuiz, ultimaSaida } from "../_shared/research-juiz2.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
@@ -89,7 +90,15 @@ serve(async (req) => {
     const userId = await getUserId(req);
     if (!userId) return unauthorized(corsHeaders);
 
-    const { response_id, criterios, force } = await req.json();
+    const corpo = await req.json();
+    const { response_id, force } = corpo;
+    const juiz2 = lerJuiz2(corpo.juiz2);
+    const guardada = juiz2 ? await ultimaSaida("recon_v2", String(response_id)) : null;
+    const criterios = Array.isArray(corpo.criterios) ? corpo.criterios : guardada?.rubric;
+    if (juiz2) {
+      const v = await podeSegundoJuiz(adminClient(), userId, corpo.project_id, "recon", String(response_id));
+      if (!v.ok) return json({ error: `Segundo juiz não permitido: ${v.motivo}.` }, 403);
+    }
     if (!response_id || !Array.isArray(criterios) || criterios.length === 0) return json({ error: "Dados incompletos" }, 400);
 
     const db = adminClient();
@@ -105,7 +114,7 @@ serve(async (req) => {
     if (!room || room.schema_version !== 2) return json({ error: "Esta sala não é da Reconciliação v2" }, 400);
 
     const { data: anteriorRow } = await db.from("reconciliation_v2_avaliacoes").select("confirmada").eq("response_id", response_id).maybeSingle();
-    if (anteriorRow?.confirmada && !force) return json({ error: "Esta resposta já tem nota confirmada.", code: "confirmed" }, 409);
+    if (anteriorRow?.confirmada && !force && !juiz2) return json({ error: "Esta resposta já tem nota confirmada.", code: "confirmed" }, 409);
 
     const { data: form } = await db.from("reconciliation_forms").select("content_json").eq("id", resp.form_id).maybeSingle();
     const campos: any[] = Array.isArray(form?.content_json) ? form!.content_json : [];
@@ -191,7 +200,7 @@ Pontue agora e retorne o JSON.`;
     let response: Response | null = null;
     for (let attempt = 0; attempt <= 3; attempt++) {
       ({ response, ...aiMeta } = await callAiWithFallback(
-        { model: "google/gemini-2.5-pro", temperature: 0.2, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: userMsg }] },
+        { model: "google/gemini-2.5-pro", ...(juiz2 ? { route: juiz2, noFallback: true } : {}), temperature: 0.2, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: userMsg }] },
         { userId, promptType: "grade-recon-v2" },
       ));
       if (response.status !== 429 || attempt === 3) break;
@@ -276,6 +285,15 @@ Pontue agora e retorne o JSON.`;
       origem: "ia",
     };
 
+    // Segundo juiz (pesquisa): o mesmo trabalho corrigido pelo OUTRO provedor, sem gravar nota nenhuma.
+    if (juiz2) {
+      await logAiOutput({
+        module: "recon_v2_juiz2", functionName: "grade-recon-v2", refTable: "reconciliation_responses", refId: String(response_id), actorUserId: userId,
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "recon_v2", rubric: criterios, output: { ...parsed, _nota: sugerida },
+      });
+      return json({ juiz2: true, nota_sugerida: sugerida, provider: aiMeta.provider, model: aiMeta.model });
+    }
+
     const { error: privErr } = await db.from("reconciliation_v2_avaliacoes").upsert({
       response_id, room_id: resp.room_id, dados: avaliacao, confirmada: false, liberada: false, updated_at: new Date().toISOString(),
     }, { onConflict: "response_id" });
@@ -285,7 +303,7 @@ Pontue agora e retorne o JSON.`;
 
     await logAiOutput({
       module: "recon_v2", functionName: "grade-recon-v2", refTable: "reconciliation_responses", refId: String(response_id), actorUserId: userId,
-      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "recon_v2", output: parsed,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "recon_v2", rubric: criterios, output: parsed,
     });
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {

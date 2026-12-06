@@ -1,13 +1,17 @@
 // Pesquisa educacional, lado do ALUNO: ver o termo dos projetos da turma, aceitar, recusar e revogar.
-// O aluno se identifica com o PIN da sala e o próprio e-mail (a mesma credencial das salas do módulo). Nesta versão a
-// credencial aceita é a do Paciente Virtual (cvp_id + pin); os demais módulos entram quando forem ligados ao projeto.
+// O aluno se identifica com o PIN da sala do módulo e o próprio e-mail (a mesma credencial das salas). O módulo vem no
+// pedido: vp (com cvp_id), anamnese, soap, recon, doc ou juri.
 // Ações:
 //  pendentes   projetos ativos da turma que incluem este módulo, com o termo vigente e a decisão atual do aluno
 //  decidir     aceita ou recusa a versão vigente do termo de um projeto
 //  revogar     retira o aceite (vale para as análises futuras)
+//  instrumento_responder   responde um instrumento pré ou pós (os devidos vêm em "pendentes")
+//  perfil_ler / perfil_salvar   covariáveis opcionais (curso, experiência, uso de IA) do aluno em um projeto
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
-import { decisaoDoAluno, normEmail, projetoColetando, termoVigente } from "../_shared/research-project.ts";
+import { decisaoDoAluno, projetoColetando, termoVigente } from "../_shared/research-project.ts";
+import { identificarAluno } from "../_shared/pesquisa-credencial.ts";
+import { atividadeConcluida, calcularEscore, validarRespostas, type Instrumento } from "../_shared/pesquisa-instrumentos.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -16,21 +20,11 @@ const corsHeaders = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EXPERIENCIA = ["nenhuma", "estagio", "atua"];
+const USO_IA = ["nunca", "raramente", "as_vezes", "frequente"];
 
 // deno-lint-ignore no-explicit-any
 type Db = any;
-
-/** Confere PIN e e-mail e devolve a turma do aluno e o módulo da credencial; ou null. */
-async function identificar(db: Db, b: any): Promise<{ classId: string; email: string; modulo: string } | null> {
-  const email = normEmail(b.email);
-  if (!email || typeof b.pin !== "string" || b.pin.trim().length < 4) return null;
-  if (typeof b.cvp_id !== "string" || !UUID.test(b.cvp_id)) return null;
-  const { data: cvp } = await db.from("class_virtual_patients").select("id, class_id, access_code").eq("id", b.cvp_id).maybeSingle();
-  if (!cvp || String(cvp.access_code || "").trim().toLowerCase() !== b.pin.trim().toLowerCase()) return null;
-  const { data: turma } = await db.from("class_students").select("student_email").eq("class_id", cvp.class_id);
-  if (!(turma || []).some((s: any) => normEmail(s.student_email) === email)) return null;
-  return { classId: cvp.class_id, email, modulo: "vp" };
-}
 
 async function projetosDoAluno(db: Db, classId: string, modulo: string) {
   const { data: vincs } = await db.from("research_project_classes").select("project_id, modules").eq("class_id", classId);
@@ -45,9 +39,9 @@ serve(async (req) => {
   try {
     const b = await req.json().catch(() => ({}));
     const action = String(b.action || "");
-    if (!["pendentes", "decidir", "revogar"].includes(action)) return json({ error: "Ação inválida" }, 400);
+    if (!["pendentes", "decidir", "revogar", "perfil_ler", "perfil_salvar", "instrumento_responder"].includes(action)) return json({ error: "Ação inválida" }, 400);
     const db = adminClient();
-    const eu = await identificar(db, b);
+    const eu = await identificarAluno(db, b);
     if (!eu) return json({ ok: false, motivo: "acesso" });
 
     if (action === "pendentes") {
@@ -56,7 +50,28 @@ serve(async (req) => {
       for (const p of projs) {
         const d = await decisaoDoAluno(db, p.id, eu.email);
         if (!d.termo) continue; // projeto sem termo publicado não pergunta nada
+        // Instrumentos devidos: só para quem aceitou. O "pós" só aparece depois de concluir a atividade do módulo.
+        const devidos: unknown[] = [];
+        if (d.decisao === "aceito") {
+          const { data: instrs } = await db.from("research_instruments").select("*").eq("project_id", p.id).eq("module", eu.modulo);
+          if (instrs?.length) {
+            const { data: feitas } = await db.from("research_instrument_responses").select("instrument_id, moment").eq("project_id", p.id).eq("student_email", eu.email);
+            const ja = new Set((feitas || []).map((f: any) => `${f.instrument_id}:${f.moment}`));
+            const concluiu = (instrs as any[]).some((i) => (i.moments || []).includes("pos")) ? await atividadeConcluida(db, eu.modulo, eu.salaId, eu.email) : false;
+            for (const i of instrs as any[]) {
+              for (const m of ["pre", "pos"]) {
+                if (!(i.moments || []).includes(m) || ja.has(`${i.id}:${m}`)) continue;
+                if (m === "pos" && !concluiu) continue;
+                devidos.push({
+                  instrument_id: i.id, moment: m, title: i.title, instructions: i.instructions, items: i.items,
+                  scale_min: i.scale_min, scale_max: i.scale_max, scale_labels: i.scale_labels,
+                });
+              }
+            }
+          }
+        }
         out.push({
+          instrumentos: devidos,
           project_id: p.id, title: p.title, description: p.description, cep_number: p.cep_number,
           termo: { id: d.termo.id, version: d.termo.version, body: d.termo.body }, decisao: d.decisao,
         });
@@ -71,6 +86,45 @@ serve(async (req) => {
     const termo = await termoVigente(db, projectId);
     if (!termo) return json({ ok: false, motivo: "termo" });
     const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim().slice(0, 64) || null;
+
+    if (action === "instrumento_responder") {
+      const atual = await decisaoDoAluno(db, projectId, eu.email);
+      if (atual.decisao !== "aceito") return json({ ok: false, motivo: "sem_aceite" });
+      const instId = typeof b.instrument_id === "string" && UUID.test(b.instrument_id) ? b.instrument_id : null;
+      const momento = b.moment === "pre" || b.moment === "pos" ? b.moment : null;
+      if (!instId || !momento) return json({ error: "Dados inválidos" }, 400);
+      const { data: inst } = await db.from("research_instruments").select("*").eq("id", instId).eq("project_id", projectId).eq("module", eu.modulo).maybeSingle();
+      if (!inst || !(inst.moments || []).includes(momento)) return json({ ok: false, motivo: "instrumento" });
+      if (momento === "pos" && !(await atividadeConcluida(db, eu.modulo, eu.salaId, eu.email))) return json({ ok: false, motivo: "ainda_nao" });
+      const v = validarRespostas(inst as Instrumento, b.answers);
+      if (!v.ok) return json({ error: v.erro }, 400);
+      const { error } = await db.from("research_instrument_responses").insert({
+        project_id: projectId, instrument_id: instId, moment: momento, student_email: eu.email,
+        answers: v.answers, score: calcularEscore(inst as Instrumento, v.answers),
+      });
+      if (error) return json(error.code === "23505" ? { ok: true, ja_respondido: true } : { error: error.message }, error.code === "23505" ? 200 : 500);
+      return json({ ok: true });
+    }
+
+    if (action === "perfil_ler") {
+      const { data } = await db.from("research_covariates").select("course, experience, ai_use").eq("project_id", projectId).eq("student_email", eu.email).maybeSingle();
+      return json({ ok: true, perfil: data || { course: null, experience: null, ai_use: null } });
+    }
+
+    if (action === "perfil_salvar") {
+      // Todos os campos são opcionais; só vale para quem aceitou o termo vigente.
+      const atual = await decisaoDoAluno(db, projectId, eu.email);
+      if (atual.decisao !== "aceito") return json({ ok: false, motivo: "sem_aceite" });
+      const course = typeof b.course === "string" ? b.course.trim().slice(0, 120) || null : null;
+      const experience = EXPERIENCIA.includes(b.experience) ? b.experience : null;
+      const ai_use = USO_IA.includes(b.ai_use) ? b.ai_use : null;
+      const { error } = await db.from("research_covariates").upsert(
+        { project_id: projectId, student_email: eu.email, course, experience, ai_use, updated_at: new Date().toISOString() },
+        { onConflict: "project_id,student_email" },
+      );
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true });
+    }
 
     if (action === "decidir") {
       const decisao = b.decisao === "aceito" ? "aceito" : b.decisao === "recusado" ? "recusado" : null;

@@ -8,6 +8,7 @@
 // processos de casos de que o grupo não participa, personagens do lado adversário, formulários de outros papéis.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -128,6 +129,10 @@ serve(async (req) => {
       // duplo clique ou dois colegas ao mesmo tempo: o índice único recusa o segundo
       if (error?.code === "23505") return json({ ok: false, motivo: "ja_enviado" });
       if (error) return json({ error: error.message }, 500);
+      await registrarEvento(db, {
+        modulo: "juri", salaId: juri.id, email: eu.student_email || "", evento: "enviar", refType: "mock_trial_session", refId: session_id,
+        tamanho: JSON.stringify(answers).length, grupoEmails: membros.map((m: any) => m.email).filter(Boolean),
+      });
       return json({ ok: true, integrantes: membros.length });
     }
 

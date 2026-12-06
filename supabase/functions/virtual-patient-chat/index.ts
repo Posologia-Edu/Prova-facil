@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput } from "../_shared/ai-output-log.ts";
 import { getUserId, getVpSession, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { loadVpCase } from "../_shared/vp-cases.ts";
 import {
@@ -933,7 +934,7 @@ REGRAS:
       ...visibleMsgs.map((m) => ({ role: m.role, content: m.content })),
     ];
 
-    const { response } = await callAiWithFallback({
+    const { response, ...metaChamada } = await callAiWithFallback({
       messages: aiMessages,
       model: "google/gemini-3-flash-preview",
     });
@@ -1015,6 +1016,15 @@ REGRAS:
       } catch (e) {
         console.error("metrics update failed", e);
       }
+    }
+
+    // Proveniência para pesquisa: qual IA respondeu como paciente, com que instrução e em quanto tempo (sem repetir o texto).
+    if (sessionId) {
+      await logAiOutput({
+        module: "vp_paciente", functionName: "virtual-patient-chat", refTable: "virtual_patient_sessions", refId: String(sessionId),
+        meta: metaChamada, systemPrompt, input: JSON.stringify(visibleMsgs), latencyMs: Date.now() - startedAt,
+        rubricVersion: `encontro-${encounter}`,
+      });
     }
 
     return new Response(JSON.stringify({ reply }), {

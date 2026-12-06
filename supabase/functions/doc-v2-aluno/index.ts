@@ -6,6 +6,7 @@
 // O gabarito (documentation_v2_privado.gabarito) NUNCA sai daqui. A conciliação de referência é entrada do aluno, não gabarito.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, forbidden } from "../_shared/auth-guard.ts";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 import { STATUS_LEITURA, acharAluno, salaAceitaEnvio, MSG_SALA_ENCERRADA } from "../_shared/aluno-sala.ts";
 
 const corsHeaders = {
@@ -132,6 +133,10 @@ serve(async (req) => {
     }
     // Com o paciente virtual, a dupla só fica "concluída" quando o aconselhamento terminar (função doc-v2-paciente).
     if (!sala.usa_paciente) await db.from("documentation_participants").update({ status: "done" }).eq("room_id", sala.id).eq("pair_index", eu.pair_index);
+    await registrarEvento(db, {
+      modulo: "doc", salaId: sala.id, email: alvo, evento: "enviar", refType: "documentation_room", refId: sala.id, tamanho: JSON.stringify(limpas).length,
+      grupoEmails: (todos as any[]).filter((p: any) => p.pair_index === eu.pair_index && p.pair_index >= 0).map((p: any) => p.student_email),
+    });
     return json({ ok: true });
   } catch (e) {
     console.error("doc-v2-aluno error:", e);

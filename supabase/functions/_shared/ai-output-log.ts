@@ -22,6 +22,10 @@ export interface AiOutputEntry {
   /** Texto de entrada enviado; só o hash é guardado (contém texto do aluno). */
   input?: string;
   rubricVersion?: string | null;
+  /** Critérios exatos usados na correção (id, texto, peso): permite refazer a nota com a rubrica de então. */
+  rubric?: unknown;
+  /** Tempo da chamada à IA, em ms. */
+  latencyMs?: number;
   /** Resposta do modelo, já em JSON. */
   output?: unknown;
 }
@@ -47,6 +51,8 @@ export async function logAiOutput(e: AiOutputEntry): Promise<void> {
       input_sha256: e.input ? await sha256(e.input) : null,
       rubric_version: e.rubricVersion ?? null,
       output: e.output ?? null,
+      rubric: e.rubric ?? null,
+      latency_ms: e.latencyMs ?? null,
     });
     if (error) console.warn("ai_outputs:", error.message);
   } catch (err) {

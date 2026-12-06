@@ -96,7 +96,7 @@ Pontue agora e retorne o JSON.`;
     }
     await logAiOutput({
       module: "anamnese", functionName: "grade-anamnesis-record", refTable: "simulation_rooms", refId: String(room_id), actorUserId: userId,
-      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "anamnese_registro", output: parsed,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "anamnese_registro", rubric: criterios, output: parsed,
     });
     return json({ criterios: out, comentario: String(parsed?.comentario || "").slice(0, 800) });
   } catch (e) {

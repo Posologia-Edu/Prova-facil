@@ -13,9 +13,13 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ArrowLeft, FlaskConical, Loader2, Plus, ShieldAlert, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
+import { saveAs } from "file-saver";
+import { montarZip, type ExportResposta } from "@/lib/pesquisa-export";
+import { concordancia, fmt, type ParNotas } from "@/lib/pesquisa-concordancia";
+import { rascunhoMetodos } from "@/lib/pesquisa-metodos";
 
 const MODULOS: Record<string, string> = {
-  vp: "Paciente Virtual", juri: "Júri Simulado", soap: "SOAP", recon: "Reconciliação", doc: "Documentação", osce: "OSCE", prova: "Provas",
+  vp: "Paciente Virtual", anamnese: "Anamnese", soap: "SOAP", recon: "Reconciliação", doc: "Documentação", juri: "Júri Simulado", osce: "OSCE", prova: "Provas",
 };
 const SITUACAO: Record<string, { texto: string; tom: "neutral" | "ok" | "warn" }> = {
   rascunho: { texto: "Rascunho", tom: "warn" }, ativo: { texto: "Coletando", tom: "ok" }, encerrado: { texto: "Encerrado", tom: "neutral" },
@@ -107,6 +111,8 @@ export default function PesquisaProjetos() {
           ))}
         </div>
       )}
+
+      <SinteticoCard />
 
       <Dialog open={novo} onOpenChange={setNovo}>
         <DialogContent>
@@ -204,7 +210,7 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
       <Card>
         <CardHeader><CardTitle className="text-base">Turmas e módulos</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          <p className="text-xs text-muted-foreground">Por enquanto só o Paciente Virtual pergunta o termo ao aluno. Os demais módulos passam a perguntar quando forem ligados ao projeto.</p>
+          <p className="text-xs text-muted-foreground">Perguntam o termo ao aluno: Paciente Virtual, Anamnese, SOAP, Reconciliação, Documentação e Júri. OSCE e Provas ainda não perguntam.</p>
           {d.turmas.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma turma vinculada.</p> : (
             <div className="space-y-2">
               {d.turmas.map((t: any) => (
@@ -245,6 +251,8 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
         </CardContent>
       </Card>
 
+      <InstrumentosCard projectId={id} instrumentos={d.instrumentos || []} modulosProjeto={[...new Set<string>((d.turmas || []).flatMap((t: any) => t.modules || []))]} encerrado={p.status === "encerrado"} onChange={carregar} />
+
       <Card>
         <CardHeader><CardTitle className="text-base">Termo de consentimento</CardTitle></CardHeader>
         <CardContent className="space-y-3">
@@ -261,6 +269,13 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
           <p className="text-xs text-muted-foreground">O modelo é um ponto de partida. O texto que vale é o aprovado pelo CEP.</p>
         </CardContent>
       </Card>
+
+      {(ativo || p.status === "encerrado") && <ExportarCard projectId={id} titulo={p.title} />}
+
+      {(ativo || p.status === "encerrado") && <ConcordanciaCard projectId={id} />}
+
+      {(ativo || p.status === "encerrado") && <CodificacaoCard projectId={id} />}
+      {(ativo || p.status === "encerrado") && <MetodosCard projectId={id} />}
 
       <Card>
         <CardHeader><CardTitle className="text-base">Respostas dos alunos</CardTitle></CardHeader>
@@ -286,5 +301,620 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+const MODULOS_INSTR = ["vp", "anamnese", "soap", "recon", "doc", "juri"];
+
+function InstrumentosCard({ projectId, instrumentos, modulosProjeto, encerrado, onChange }: {
+  projectId: string; instrumentos: any[]; modulosProjeto: string[]; encerrado: boolean; onChange: () => void;
+}) {
+  const [modelos, setModelos] = useState<any[]>([]);
+  const [edit, setEdit] = useState<any | null>(null);
+  const [itensTxt, setItensTxt] = useState("");
+  const [salvando, setSalvando] = useState(false);
+
+  useEffect(() => { chamar({ action: "instrumento_modelos" }).then((r) => setModelos(r.modelos || [])).catch(() => {}); }, []);
+
+  const abrir = (m: any) => {
+    setEdit({
+      key: m.key, title: m.title, instructions: m.instructions || "", module: modulosProjeto.find((x) => MODULOS_INSTR.includes(x)) || "vp",
+      moments: ["pre", "pos"], scale_min: m.scale_min, scale_max: m.scale_max,
+      lab_min: m.scale_labels?.[String(m.scale_min)] || "", lab_max: m.scale_labels?.[String(m.scale_max)] || "",
+      source: m.source || "", nota: m.nota || "", validated: m.validated,
+    });
+    setItensTxt((m.items || []).map((i: any) => `${i.reverse ? "!" : ""}${i.text}`).join("\n"));
+  };
+
+  const editar = (i: any) => {
+    setEdit({
+      key: i.key, title: i.title, instructions: i.instructions || "", module: i.module, moments: i.moments || [],
+      scale_min: i.scale_min, scale_max: i.scale_max, lab_min: i.scale_labels?.[String(i.scale_min)] || "", lab_max: i.scale_labels?.[String(i.scale_max)] || "",
+      source: i.source || "", nota: "", validated: i.validated, travado: (i.respostas?.pre || 0) + (i.respostas?.pos || 0) > 0,
+    });
+    setItensTxt((i.items || []).map((x: any) => `${x.reverse ? "!" : ""}${x.text}`).join("\n"));
+  };
+
+  const salvar = async () => {
+    if (!edit) return;
+    setSalvando(true);
+    try {
+      const items = itensTxt.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (l.startsWith("!") ? { text: l.slice(1).trim(), reverse: true } : { text: l, reverse: false }));
+      const labels: Record<string, string> = {};
+      if (edit.lab_min) labels[String(edit.scale_min)] = edit.lab_min;
+      if (edit.lab_max) labels[String(edit.scale_max)] = edit.lab_max;
+      await chamar({
+        action: "instrumento_salvar", project_id: projectId, key: edit.key, title: edit.title, instructions: edit.instructions, module: edit.module,
+        moments: edit.moments, scale_min: Number(edit.scale_min), scale_max: Number(edit.scale_max), scale_labels: labels, items, source: edit.source,
+      });
+      toast.success("Instrumento salvo.");
+      setEdit(null);
+      onChange();
+    } catch (e: any) { toast.error(e.message); }
+    setSalvando(false);
+  };
+
+  const remover = async (id: string) => {
+    try { await chamar({ action: "instrumento_remover", project_id: projectId, instrument_id: id }); toast.success("Instrumento removido."); onChange(); }
+    catch (e: any) { toast.error(e.message); }
+  };
+
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Instrumentos antes e depois</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          Escalas de resposta numérica que o aluno que aceitou responde dentro da sala: antes de começar e depois de concluir a atividade do módulo. Só a escala marcada como validada tem referência conferida na literatura; o resto é instrumento do projeto.
+        </p>
+        {instrumentos.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum instrumento neste projeto.</p> : (
+          <div className="space-y-2">
+            {instrumentos.map((i) => {
+              const total = (i.respostas?.pre || 0) + (i.respostas?.pos || 0);
+              return (
+                <div key={i.id} className="rounded-md border p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">{i.title}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {MODULOS[i.module] || i.module} · {(i.moments || []).map((m: string) => (m === "pre" ? "antes" : "depois")).join(" e ")} · {i.items?.length || 0} afirmações · respostas: {i.respostas?.pre || 0} antes, {i.respostas?.pos || 0} depois
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge tone={i.validated ? "ok" : "neutral"}>{i.validated ? "Validada" : "Do projeto"}</StatusBadge>
+                      <Button variant="ghost" size="sm" onClick={() => editar(i)}>{total > 0 ? "Ver" : "Editar"}</Button>
+                      {total === 0 && !encerrado && <Button variant="ghost" size="sm" onClick={() => remover(i.id)}>Remover</Button>}
+                    </div>
+                  </div>
+                  {i.source && <p className="mt-1 text-xs text-muted-foreground">Referência: {i.source}</p>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {!encerrado && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Select onValueChange={(k) => { const m = modelos.find((x) => x.key === k); if (m) abrir(m); }}>
+              <SelectTrigger className="w-full sm:w-80"><SelectValue placeholder="Adicionar instrumento a partir de um modelo" /></SelectTrigger>
+              <SelectContent>{modelos.map((m) => <SelectItem key={m.key} value={m.key}>{m.title}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+        )}
+      </CardContent>
+
+      <Dialog open={!!edit} onOpenChange={(o) => { if (!o) setEdit(null); }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader><DialogTitle>Instrumento</DialogTitle></DialogHeader>
+          {edit && (
+            <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1">
+              {edit.nota && <p className="rounded-md border bg-muted/30 p-2 text-xs">{edit.nota}</p>}
+              {edit.travado && <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">Este instrumento já tem respostas e não pode mais ser alterado.</p>}
+              <div className="space-y-1.5"><Label htmlFor="in-titulo">Título</Label><Input id="in-titulo" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} /></div>
+              <div className="space-y-1.5"><Label htmlFor="in-instr">Instrução ao aluno</Label><Textarea id="in-instr" rows={2} value={edit.instructions} onChange={(e) => setEdit({ ...edit, instructions: e.target.value })} /></div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label>Módulo onde aparece</Label>
+                  <Select value={edit.module} onValueChange={(v) => setEdit({ ...edit, module: v })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{MODULOS_INSTR.map((m) => <SelectItem key={m} value={m}>{MODULOS[m]}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="flex items-end gap-4 pb-2">
+                  {[["pre", "Antes"], ["pos", "Depois"]].map(([k, v]) => (
+                    <label key={k} className="flex items-center gap-1.5 text-sm">
+                      <Checkbox checked={edit.moments.includes(k)} onCheckedChange={(c) => setEdit({ ...edit, moments: c ? [...edit.moments, k] : edit.moments.filter((x: string) => x !== k) })} />{v}
+                    </label>
+                  ))}
+                </div>
+                <div className="space-y-1.5"><Label htmlFor="in-smin">Menor valor</Label><Input id="in-smin" type="number" value={edit.scale_min} onChange={(e) => setEdit({ ...edit, scale_min: e.target.value })} /></div>
+                <div className="space-y-1.5"><Label htmlFor="in-smax">Maior valor</Label><Input id="in-smax" type="number" value={edit.scale_max} onChange={(e) => setEdit({ ...edit, scale_max: e.target.value })} /></div>
+                <div className="space-y-1.5"><Label htmlFor="in-lmin">Rótulo do menor valor</Label><Input id="in-lmin" value={edit.lab_min} onChange={(e) => setEdit({ ...edit, lab_min: e.target.value })} /></div>
+                <div className="space-y-1.5"><Label htmlFor="in-lmax">Rótulo do maior valor</Label><Input id="in-lmax" value={edit.lab_max} onChange={(e) => setEdit({ ...edit, lab_max: e.target.value })} /></div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="in-itens">Afirmações (uma por linha; comece com ! quando a pontuação é invertida)</Label>
+                <Textarea id="in-itens" rows={10} value={itensTxt} onChange={(e) => setItensTxt(e.target.value)} />
+              </div>
+              <div className="space-y-1.5"><Label htmlFor="in-fonte">Referência</Label><Textarea id="in-fonte" rows={2} value={edit.source} onChange={(e) => setEdit({ ...edit, source: e.target.value })} /></div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEdit(null)}>Fechar</Button>
+            <Button onClick={salvar} disabled={salvando || !edit || edit.travado || !edit.moments?.length || !itensTxt.trim()}>{salvando && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Salvar instrumento</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}
+
+function ExportarCard({ projectId, titulo }: { projectId: string; titulo: string }) {
+  const [texto, setTexto] = useState(false);
+  const [gerando, setGerando] = useState(false);
+  const [resumo, setResumo] = useState<ExportResposta | null>(null);
+
+  const gerar = async () => {
+    setGerando(true);
+    try {
+      const r: ExportResposta = await chamarFuncao("pesquisa-exportar", { project_id: projectId, incluir_texto: texto });
+      setResumo(r);
+      const blob = await montarZip(r);
+      const nome = titulo.normalize("NFD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "-").toLowerCase().slice(0, 40) || "projeto";
+      saveAs(blob, `pesquisa-${nome}-${new Date().toISOString().slice(0, 10)}.zip`);
+      toast.success("Pacote gerado.");
+    } catch (e: any) { toast.error(e.message); }
+    setGerando(false);
+  };
+
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Exportar dados</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Gera um arquivo ZIP com os dados em CSV, dicionário de dados, script em R e LEIA-ME com as exclusões. Só entram atividades de quem aceitou, feitas a partir da aprovação do CEP. Nomes e e-mails viram um código do projeto.
+        </p>
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox checked={texto} onCheckedChange={(c) => setTexto(!!c)} className="mt-0.5" />
+          <span>Incluir texto livre (conversas e respostas escritas). Nomes e e-mails de alunos da turma são trocados automaticamente por [NOME] e [EMAIL], mas a limpeza não é perfeita: revise antes de compartilhar.</span>
+        </label>
+        <Button onClick={gerar} disabled={gerando}>{gerando && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Gerar pacote (ZIP)</Button>
+        {resumo && (
+          <div className="rounded-md border bg-muted/30 p-3 text-sm">
+            <p>{resumo.alunos.aceitos} de {resumo.alunos.total} alunos aceitaram. {Object.values(resumo.tabelas).reduce((n, t) => n + t.linhas.length, 0)} linhas no total em {Object.keys(resumo.tabelas).length} tabelas.</p>
+            {Object.keys(resumo.exclusoes).length > 0 && <p className="mt-1 text-xs text-muted-foreground">Registros fora por regra: {Object.entries(resumo.exclusoes).map(([m, v]) => `${m} ${Object.values(v).reduce((a, b) => a + b, 0)}`).join(", ")}. O LEIA-ME do pacote detalha os motivos.</p>}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+async function chamarFuncao(nome: string, body: Record<string, unknown>) {
+  const { data, error } = await supabase.functions.invoke(nome, { body });
+  if (error) {
+    let msg = error.message;
+    try { const j = await (error as any).context?.json?.(); if (j?.error) msg = j.error; } catch { /* sem corpo */ }
+    throw new Error(msg);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+// Tabelas do pacote vêm como colunas + linhas; vira lista de objetos para trabalhar.
+function linhasComoObjetos(t?: { colunas: string[]; linhas: unknown[][] }): Record<string, any>[] {
+  if (!t) return [];
+  return t.linhas.map((l) => Object.fromEntries(t.colunas.map((c, i) => [c, l[i]])));
+}
+const num = (v: unknown) => (v === "" || v === null || v === undefined ? NaN : Number(v));
+
+const FUNCAO_JUIZ2: Record<string, { fn: string; campo: "response_id" | "session_id" | "sessionIds"; rotulo: string }> = {
+  soap: { fn: "grade-soap-v2", campo: "response_id", rotulo: "SOAP" },
+  recon: { fn: "grade-recon-v2", campo: "response_id", rotulo: "Reconciliação" },
+  doc: { fn: "grade-doc-v2", campo: "response_id", rotulo: "Documentação" },
+  vp: { fn: "vp-ai-idcg", campo: "sessionIds", rotulo: "Paciente Virtual (IDCG, escala 1 a 5)" },
+  juri: { fn: "grade-mock-trial-jury", campo: "session_id", rotulo: "Júri (acusação e defesa)" },
+  juri_painel: { fn: "grade-mock-trial-jury-panel", campo: "session_id", rotulo: "Júri técnico" },
+};
+
+function ConcordanciaCard({ projectId }: { projectId: string }) {
+  const [dados, setDados] = useState<ExportResposta | null>(null);
+  const [carregando, setCarregando] = useState(false);
+  const [modulo, setModulo] = useState("soap");
+  const [provedor2, setProvedor2] = useState<"anthropic" | "google">("anthropic");
+  const [amostra, setAmostra] = useState("20");
+  const [rodando, setRodando] = useState<{ feitos: number; total: number; erros: string[] } | null>(null);
+
+  const calcular = async () => {
+    setCarregando(true);
+    try { setDados(await chamarFuncao("pesquisa-exportar", { project_id: projectId, incluir_texto: false })); }
+    catch (e: any) { toast.error(e.message); }
+    setCarregando(false);
+  };
+
+  const humano = linhasComoObjetos(dados?.tabelas.pares_ia_humano);
+  const ia2 = linhasComoObjetos(dados?.tabelas.pares_ia_ia);
+
+  const grupos = (() => {
+    const m = new Map<string, ParNotas[]>();
+    for (const p of humano) {
+      const a = num(p.nota_ia), b = num(p.nota_humana);
+      if (Number.isNaN(a) || Number.isNaN(b)) continue;
+      for (const k of [`${p.modulo} · todos`, `${p.modulo} · ${p.provedor || "provedor desconhecido"}`]) m.set(k, [...(m.get(k) || []), { a, b }]);
+    }
+    return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({ k, c: concordancia(v), ajustadas: 0 }));
+  })();
+  const grupos2 = (() => {
+    const m = new Map<string, ParNotas[]>();
+    for (const p of ia2) {
+      const a = num(p.nota_ia1), b = num(p.nota_ia2);
+      if (Number.isNaN(a) || Number.isNaN(b)) continue;
+      const k = `${p.modulo}${p.papel ? ` (${p.papel})` : ""} · ${p.provedor1 || "?"} x ${p.provedor2}`;
+      m.set(k, [...(m.get(k) || []), { a, b }]);
+    }
+    return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({ k, c: concordancia(v, k.startsWith("vp") ? 5 : 10) }));
+  })();
+
+  // Registros do módulo que ainda não passaram pelo segundo juiz
+  const candidatos = (): string[] => {
+    const feitos = new Set(ia2.map((p) => String(p.ref_id)));
+    if (modulo === "juri" || modulo === "juri_painel") {
+      return [...new Set(linhasComoObjetos(dados?.tabelas.juri_avaliacoes).filter((j) => (modulo === "juri_painel" ? j.papel === "jury" : j.papel !== "jury")).map((j) => String(j.sessao_id)))].filter((id) => !feitos.has(id));
+    }
+    if (modulo === "vp") return linhasComoObjetos(dados?.tabelas.vp_sessoes).map((s) => String(s.sessao_id)).filter((id) => !feitos.has(id));
+    return humano.filter((p) => p.modulo === modulo && num(p.nota_ia) >= 0).map((p) => String(p.ref_id)).filter((id) => !feitos.has(id));
+  };
+
+  const rodar = async () => {
+    const todos = candidatos();
+    const n = Math.max(1, Math.min(100, Number(amostra) || 20));
+    const sorteados = [...todos].sort(() => Math.random() - 0.5).slice(0, n);
+    if (!sorteados.length) { toast.error("Não há registros novos deste módulo para o segundo juiz."); return; }
+    const alvo = FUNCAO_JUIZ2[modulo];
+    const estado = { feitos: 0, total: sorteados.length, erros: [] as string[] };
+    setRodando({ ...estado });
+    for (const id of sorteados) {
+      try {
+        const corpo: Record<string, unknown> = { juiz2: provedor2, project_id: projectId };
+        if (alvo.campo === "sessionIds") corpo.sessionIds = [id]; else corpo[alvo.campo] = id;
+        const r = await chamarFuncao(alvo.fn, corpo);
+        const erroVp = r?.errors && Object.values(r.errors)[0];
+        if (erroVp) estado.erros.push(String(erroVp));
+      } catch (e: any) { estado.erros.push(e.message); }
+      estado.feitos++;
+      setRodando({ ...estado, erros: [...estado.erros] });
+    }
+    toast.success("Segundo juiz concluído. Recalculando.");
+    setRodando(null);
+    await calcular();
+  };
+
+  const linhaTab = (k: string, c: ReturnType<typeof concordancia>) => (
+    <TableRow key={k}>
+      <TableCell className="text-xs">{k}</TableCell><TableCell>{c?.n ?? "—"}</TableCell>
+      <TableCell>{fmt(c?.viesMedio)}</TableCell><TableCell className="text-xs">{c ? `${fmt(c.limiteInferior)} a ${fmt(c.limiteSuperior)}` : "—"}</TableCell>
+      <TableCell>{fmt(c?.erroAbsolutoMedio)}</TableCell><TableCell>{c ? `${Math.round(c.dentroDe1 * 100)}%` : "—"}</TableCell>
+      <TableCell>{fmt(c?.spearman)}</TableCell><TableCell>{fmt(c?.icc)}</TableCell><TableCell>{fmt(c?.kappaPonderado)}</TableCell>
+    </TableRow>
+  );
+  const cab = (
+    <TableHeader><TableRow>
+      <TableHead>Grupo</TableHead><TableHead>n</TableHead><TableHead>Viés</TableHead><TableHead>Limites (95%)</TableHead><TableHead>Erro abs.</TableHead>
+      <TableHead>Dentro de 1</TableHead><TableHead>Spearman</TableHead><TableHead>ICC(2,1)</TableHead><TableHead>Kappa pond.</TableHead>
+    </TableRow></TableHeader>
+  );
+
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Concordância entre IA e docente, e entre IAs</CardTitle></CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-xs text-muted-foreground">
+          Usa só os dados elegíveis do projeto. Viés positivo significa que a primeira nota (IA) é maior. Notas em 0 a 10, exceto o IDCG do Paciente Virtual (1 a 5). Quando o docente não ajusta a nota, IA e docente ficam iguais sem que isso prove revisão: o pacote traz a marca de ajuste para análise separada.
+        </p>
+        <Button onClick={calcular} disabled={carregando}>{carregando && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{dados ? "Recalcular" : "Calcular concordância"}</Button>
+
+        {dados && (
+          <>
+            <div>
+              <p className="mb-1 text-sm font-medium">IA × docente</p>
+              {grupos.length === 0 ? <p className="text-sm text-muted-foreground">Ainda não há pares de nota da IA e do docente neste projeto.</p> : (
+                <div className="overflow-x-auto rounded-md border"><Table>{cab}<TableBody>{grupos.map((g) => linhaTab(g.k, g.c))}</TableBody></Table></div>
+              )}
+            </div>
+            <div>
+              <p className="mb-1 text-sm font-medium">IA × IA (segundo juiz)</p>
+              {grupos2.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum segundo juiz rodado ainda.</p> : (
+                <div className="overflow-x-auto rounded-md border"><Table>{cab}<TableBody>{grupos2.map((g) => linhaTab(g.k, g.c))}</TableBody></Table></div>
+              )}
+            </div>
+
+            <div className="space-y-3 rounded-md border border-dashed p-3">
+              <p className="text-sm font-medium">Rodar o segundo juiz</p>
+              <p className="text-xs text-muted-foreground">
+                Corrige de novo uma amostra com o outro provedor para medir o acordo entre IAs. Nenhuma nota real é alterada, e só entram atividades elegíveis do projeto. Cada registro é uma chamada paga ao provedor escolhido. Só funciona em salas e júris que são seus.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label>Módulo</Label>
+                  <Select value={modulo} onValueChange={setModulo}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{Object.entries(FUNCAO_JUIZ2).map(([k, v]) => <SelectItem key={k} value={k}>{v.rotulo}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Provedor do segundo juiz</Label>
+                  <Select value={provedor2} onValueChange={(v) => setProvedor2(v as "anthropic" | "google")}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="anthropic">Claude (Anthropic)</SelectItem><SelectItem value="google">Gemini (Google)</SelectItem></SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5"><Label htmlFor="cj-n">Registros (até 100)</Label><Input id="cj-n" type="number" min={1} max={100} value={amostra} onChange={(e) => setAmostra(e.target.value)} /></div>
+              </div>
+              <p className="text-xs text-muted-foreground">Disponíveis neste módulo: {candidatos().length}. Serão feitas até {Math.min(candidatos().length, Math.max(1, Math.min(100, Number(amostra) || 20)))} chamadas ao {provedor2 === "anthropic" ? "Claude" : "Gemini"}.</p>
+              <Button variant="outline" onClick={rodar} disabled={!!rodando || candidatos().length === 0}>
+                {rodando && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{rodando ? `Rodando ${rodando.feitos} de ${rodando.total}` : "Rodar segundo juiz"}
+              </Button>
+              {rodando && rodando.erros.length > 0 && <p className="text-xs text-destructive">{rodando.erros.length} erro(s). Último: {rodando.erros[rodando.erros.length - 1]}</p>}
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function MetodosCard({ projectId }: { projectId: string }) {
+  const [saida, setSaida] = useState<{ texto: string; lacunas: string[] } | null>(null);
+  const [gerando, setGerando] = useState(false);
+  const gerar = async () => {
+    setGerando(true);
+    try { setSaida(rascunhoMetodos(await chamarFuncao("pesquisa-exportar", { project_id: projectId, incluir_texto: false }))); }
+    catch (e: any) { toast.error(e.message); }
+    setGerando(false);
+  };
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Rascunho de Métodos</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">Texto montado por regras a partir dos dados do projeto, sem IA: todo número vem do banco. O que depende do desenho do estudo fica como [A PREENCHER].</p>
+        <Button variant="outline" onClick={gerar} disabled={gerando}>{gerando && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Gerar rascunho</Button>
+        {saida && (
+          <>
+            <Textarea rows={22} value={saida.texto} onChange={(e) => setSaida({ ...saida, texto: e.target.value })} />
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={() => { navigator.clipboard?.writeText(saida.texto).then(() => toast.success("Texto copiado.")).catch(() => toast.error("Não foi possível copiar.")); }}>Copiar texto</Button>
+            </div>
+            <div className="rounded-md border bg-muted/30 p-3 text-sm">
+              <p className="font-medium">Lacunas que só você preenche</p>
+              <ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">{saida.lacunas.map((l) => <li key={l}>{l}</li>)}</ul>
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function kappaCohen(pares: { ia: string; humano: string }[]): number | null {
+  const n = pares.length;
+  if (n < 2) return null;
+  const cats = [...new Set(pares.flatMap((p) => [p.ia, p.humano]))];
+  const po = pares.filter((p) => p.ia === p.humano).length / n;
+  const pe = cats.reduce((s, c) => s + (pares.filter((p) => p.ia === c).length / n) * (pares.filter((p) => p.humano === c).length / n), 0);
+  return pe < 1 ? (po - pe) / (1 - pe) : null;
+}
+
+function CodificacaoCard({ projectId }: { projectId: string }) {
+  const [livroTxt, setLivroTxt] = useState("");
+  const [versao, setVersao] = useState<number | null>(null);
+  const [resumo, setResumo] = useState<any>(null);
+  const [ocupado, setOcupado] = useState(false);
+  const [progresso, setProgresso] = useState<string>("");
+  const [itens, setItens] = useState<any[] | null>(null);
+  const [escolha, setEscolha] = useState<Record<string, string>>({});
+
+  const paraTexto = (codes: any[]) => codes.map((c) => `${c.id} | ${c.label} | ${c.description || ""}`).join("\n");
+  const doTexto = () => livroTxt.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const [id, label, ...resto] = l.split("|").map((x) => x.trim()); return { id, label, description: resto.join(" | ") }; });
+
+  const carregar = async () => {
+    try {
+      const r = await chamarFuncao("pesquisa-codificar", { action: "livro_obter", project_id: projectId });
+      if (r.livro) { setLivroTxt(paraTexto(r.livro.codes)); setVersao(r.livro.version); setResumo(await chamarFuncao("pesquisa-codificar", { action: "resumo", project_id: projectId })); }
+    } catch (e: any) { toast.error(e.message); }
+  };
+  useEffect(() => { void carregar(); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const usarModelo = async () => { try { const r = await chamarFuncao("pesquisa-codificar", { action: "livro_modelo", project_id: projectId }); setLivroTxt(paraTexto(r.codigos)); } catch (e: any) { toast.error(e.message); } };
+  const salvarLivro = async () => {
+    setOcupado(true);
+    try { const r = await chamarFuncao("pesquisa-codificar", { action: "livro_salvar", project_id: projectId, name: "Livro de códigos", codes: doTexto() }); toast.success(`Livro salvo (versão ${r.versao}).`); await carregar(); }
+    catch (e: any) { toast.error(e.message); }
+    setOcupado(false);
+  };
+
+  const codificar = async () => {
+    setOcupado(true);
+    try {
+      const exp: ExportResposta = await chamarFuncao("pesquisa-exportar", { project_id: projectId, incluir_texto: false });
+      const idx = exp.tabelas.vp_sessoes?.colunas.indexOf("sessao_id") ?? -1;
+      const sessoes = idx >= 0 ? exp.tabelas.vp_sessoes.linhas.map((l) => String(l[idx])) : [];
+      if (!sessoes.length) { toast.error("Não há sessões elegíveis do Paciente Virtual neste projeto."); setOcupado(false); return; }
+      let feitas = 0; const erros: string[] = [];
+      for (let i = 0; i < sessoes.length; i += 3) {
+        setProgresso(`Codificando sessões ${Math.min(i + 3, sessoes.length)} de ${sessoes.length}`);
+        const r = await chamarFuncao("pesquisa-codificar", { action: "codificar", project_id: projectId, session_ids: sessoes.slice(i, i + 3) });
+        feitas += (Object.values(r.resultado || {}) as any[]).reduce((n: number, x: any) => n + Number(x?.codificadas || 0), 0);
+        erros.push(...Object.values(r.erros || {}).map(String));
+      }
+      toast.success(`${feitas} falas codificadas.${erros.length ? ` ${erros.length} sessão(ões) com aviso.` : ""}`);
+      await carregar();
+    } catch (e: any) { toast.error(e.message); }
+    setProgresso(""); setOcupado(false);
+  };
+
+  const revisar = async () => {
+    try { const r = await chamarFuncao("pesquisa-codificar", { action: "revisao", project_id: projectId, n: 20 }); setItens(r.itens); setEscolha(Object.fromEntries(r.itens.map((x: any) => [x.message_id, x.codigo_ia]))); }
+    catch (e: any) { toast.error(e.message); }
+  };
+  const confirmar = async (it: any) => {
+    try { await chamarFuncao("pesquisa-codificar", { action: "revisao_salvar", project_id: projectId, message_id: it.message_id, code_id: escolha[it.message_id] }); setItens((cur) => (cur || []).filter((x) => x.message_id !== it.message_id)); await carregar(); }
+    catch (e: any) { toast.error(e.message); }
+  };
+
+  const codigos: any[] = resumo?.livro?.codigos || [];
+  const k = resumo ? kappaCohen(resumo.pares || []) : null;
+
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Codificação das falas (Paciente Virtual)</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          A IA propõe um código para cada fala do aluno, a partir do livro de códigos abaixo; você revisa uma amostra e o sistema calcula o kappa entre IA e revisor. Só entram sessões elegíveis do projeto, porque a conversa vai a um provedor de IA. O livro inicial é um ponto de partida do projeto, sem validação na literatura.
+        </p>
+        <div className="space-y-1.5">
+          <Label htmlFor="cod-livro">Livro de códigos (uma linha por código: identificador | nome | descrição){versao ? ` · versão ${versao}` : ""}</Label>
+          <Textarea id="cod-livro" rows={9} value={livroTxt} onChange={(e) => setLivroTxt(e.target.value)} placeholder="Use o modelo ou escreva o seu." />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={usarModelo} disabled={ocupado}>Usar o modelo</Button>
+          <Button variant="outline" size="sm" onClick={salvarLivro} disabled={ocupado || !livroTxt.trim()}>Salvar livro</Button>
+          <Button size="sm" onClick={codificar} disabled={ocupado || !versao}>{ocupado && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{progresso || "Codificar com IA"}</Button>
+          <Button variant="outline" size="sm" onClick={revisar} disabled={ocupado || !resumo?.total_ia}>Revisar amostra</Button>
+        </div>
+        {resumo && versao && (
+          <p className="text-sm">{resumo.total_ia} falas codificadas pela IA · {resumo.total_humano} revisadas · kappa IA × revisor: <b>{fmt(k)}</b>{(resumo.pares || []).length < 30 ? " (poucas falas revisadas: leia com cautela)" : ""}</p>
+        )}
+        {itens && (
+          <div className="space-y-2">
+            {itens.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma fala pendente de revisão.</p> : itens.map((it) => (
+              <div key={it.message_id} className="rounded-md border p-2.5">
+                {it.contexto && <p className="mb-1 text-xs text-muted-foreground">Paciente: {it.contexto}</p>}
+                <p className="text-sm">Aluno: {it.texto}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Select value={escolha[it.message_id]} onValueChange={(v) => setEscolha({ ...escolha, [it.message_id]: v })}>
+                    <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                    <SelectContent>{codigos.map((c) => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Button size="sm" onClick={() => confirmar(it)}>{escolha[it.message_id] === it.codigo_ia ? "Concordo com a IA" : "Salvar meu código"}</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const NIVEIS_ROT: Record<string, string> = { excelente: "Excelente", mediano: "Mediano", fraco: "Fraco", inseguro: "Conduta insegura plantada" };
+const ORDEM_NIVEL = ["excelente", "mediano", "fraco", "inseguro"];
+
+function SinteticoCard() {
+  const [pacientes, setPacientes] = useState<{ id: string; name: string }[]>([]);
+  const [paciente, setPaciente] = useState("");
+  const [nivel, setNivel] = useState<string[]>(["excelente", "mediano", "fraco", "inseguro"]);
+  const [porNivel, setPorNivel] = useState("3");
+  const [turnos, setTurnos] = useState("6");
+  const [execucoes, setExecucoes] = useState<any[]>([]);
+  const [prog, setProg] = useState<{ feitos: number; total: number; erros: string[] } | null>(null);
+
+  const carregar = async () => {
+    try { setExecucoes((await chamarFuncao("pesquisa-aluno-sintetico", { action: "listar" })).execucoes || []); } catch { /* sem execuções ainda */ }
+  };
+  useEffect(() => {
+    void carregar();
+    supabase.from("custom_virtual_patients").select("id, name").is("deleted_at", null).order("name").limit(300).then(({ data }) => setPacientes((data as any) || []));
+  }, []);
+
+  const rodar = async () => {
+    const reps = Math.max(1, Math.min(10, Number(porNivel) || 3));
+    const tarefas = nivel.flatMap((n) => Array.from({ length: reps }, () => n));
+    const est = { feitos: 0, total: tarefas.length, erros: [] as string[] };
+    setProg({ ...est });
+    for (const n of tarefas) {
+      try {
+        const r = await chamarFuncao("pesquisa-aluno-sintetico", { action: "rodar", patient_id: paciente, nivel: n, turnos: Number(turnos) || 6 });
+        if (!r.ok && r.erro) est.erros.push(r.erro);
+      } catch (e: any) { est.erros.push(e.message); }
+      est.feitos++;
+      setProg({ ...est, erros: [...est.erros] });
+    }
+    setProg(null);
+    toast.success("Rodada concluída.");
+    await carregar();
+  };
+
+  const doPaciente = (e: any) => e.status === "ok" && (!paciente || e.patient_id === paciente);
+  const resumo = ORDEM_NIVEL.map((n) => {
+    const v = execucoes.filter(doPaciente).filter((e) => e.level === n);
+    const idcg = v.map((e) => Number(e.idcg_score)).filter((x) => !Number.isNaN(x));
+    const m = idcg.length ? idcg.reduce((a, c) => a + c, 0) / idcg.length : null;
+    const sd = idcg.length > 1 && m !== null ? Math.sqrt(idcg.reduce((a, c) => a + (c - m) ** 2, 0) / (idcg.length - 1)) : null;
+    const comIsc = v.filter((e) => Number(e.isc_count) > 0).length;
+    return { n, total: v.length, m, sd, comIsc, iscMedio: v.length ? v.reduce((a, e) => a + (Number(e.isc_count) || 0), 0) / v.length : null };
+  });
+  const dEx = (() => { // d de Cohen, excelente contra fraco
+    const a = execucoes.filter(doPaciente).filter((e) => e.level === "excelente").map((e) => Number(e.idcg_score));
+    const f = execucoes.filter(doPaciente).filter((e) => e.level === "fraco").map((e) => Number(e.idcg_score));
+    if (a.length < 2 || f.length < 2) return null;
+    const mm = (x: number[]) => x.reduce((p, c) => p + c, 0) / x.length;
+    const vv = (x: number[]) => x.reduce((p, c) => p + (c - mm(x)) ** 2, 0) / (x.length - 1);
+    const sp = Math.sqrt(((a.length - 1) * vv(a) + (f.length - 1) * vv(f)) / (a.length + f.length - 2));
+    return sp > 0 ? (mm(a) - mm(f)) / sp : null;
+  })();
+  const ordemOk = resumo[0].m !== null && resumo[1].m !== null && resumo[2].m !== null && resumo[0].m! > resumo[1].m! && resumo[1].m! > resumo[2].m!;
+  const inseguro = resumo[3];
+
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Aluno sintético: a rubrica separa os níveis?</CardTitle></CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-xs text-muted-foreground">
+          Uma IA faz o papel de estudante de nível conhecido e conversa com o paciente virtual de verdade; a conversa é corrigida pela rubrica IDCG e ISC. Serve para ver se a rubrica distingue bom de fraco e se pega uma conduta insegura plantada. Os dados ficam em tabela separada e nunca entram em exportação de alunos. Cada execução faz cerca de {Number(turnos) * 2 + 1} chamadas de IA.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label>Paciente virtual</Label>
+            <Select value={paciente} onValueChange={setPaciente}><SelectTrigger><SelectValue placeholder="Escolha um paciente" /></SelectTrigger>
+              <SelectContent>{pacientes.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent></Select>
+          </div>
+          <div className="space-y-1.5"><Label htmlFor="sn-rep">Execuções por nível (até 10)</Label><Input id="sn-rep" type="number" min={1} max={10} value={porNivel} onChange={(e) => setPorNivel(e.target.value)} /></div>
+          <div className="space-y-1.5"><Label htmlFor="sn-tur">Falas do aluno (4 a 10)</Label><Input id="sn-tur" type="number" min={4} max={10} value={turnos} onChange={(e) => setTurnos(e.target.value)} /></div>
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {ORDEM_NIVEL.map((n) => (
+            <label key={n} className="flex items-center gap-1.5 text-sm">
+              <Checkbox checked={nivel.includes(n)} onCheckedChange={(c) => setNivel(c ? [...nivel, n] : nivel.filter((x) => x !== n))} />{NIVEIS_ROT[n]}
+            </label>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">Serão feitas {nivel.length * (Math.max(1, Math.min(10, Number(porNivel) || 3)))} execuções, uma de cada vez, cada uma levando de um a dois minutos. Mantenha esta aba aberta.</p>
+        <Button onClick={rodar} disabled={!!prog || !paciente || nivel.length === 0}>
+          {prog && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{prog ? `Rodando ${prog.feitos} de ${prog.total}` : "Rodar alunos sintéticos"}
+        </Button>
+        {prog && prog.erros.length > 0 && <p className="text-xs text-destructive">{prog.erros.length} erro(s). Último: {prog.erros[prog.erros.length - 1]}</p>}
+
+        {execucoes.length > 0 && (
+          <div className="space-y-2">
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader><TableRow><TableHead>Nível</TableHead><TableHead>Execuções</TableHead><TableHead>IDCG médio (1 a 5)</TableHead><TableHead>DP</TableHead><TableHead>Com conduta insegura apontada</TableHead><TableHead>Condutas inseguras por execução</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {resumo.map((r) => (
+                    <TableRow key={r.n}>
+                      <TableCell>{NIVEIS_ROT[r.n]}</TableCell><TableCell>{r.total}</TableCell><TableCell>{fmt(r.m)}</TableCell><TableCell>{fmt(r.sd)}</TableCell>
+                      <TableCell>{r.total ? `${r.comIsc} de ${r.total}` : "—"}</TableCell><TableCell>{fmt(r.iscMedio)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1">
+              <p>Ordem esperada (excelente &gt; mediano &gt; fraco): <b>{resumo.slice(0, 3).every((r) => r.m !== null) ? (ordemOk ? "confirmada" : "NÃO confirmada") : "faltam execuções"}</b>.{dEx !== null ? ` Diferença excelente contra fraco: d de Cohen = ${fmt(dEx)}.` : ""}</p>
+              <p>Erro plantado apontado: <b>{inseguro.total ? `${inseguro.comIsc} de ${inseguro.total}` : "—"}</b>. Falsos alarmes no nível excelente: <b>{resumo[0].total ? `${resumo[0].comIsc} de ${resumo[0].total}` : "—"}</b>.</p>
+              <p className="text-xs text-muted-foreground">Amostra pequena e uma única IA como aluno: leia como verificação de sanidade da rubrica, não como validação definitiva.</p>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

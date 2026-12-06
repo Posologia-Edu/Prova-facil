@@ -1,6 +1,18 @@
 import { supabase } from "@/integrations/supabase/client";
 
+export interface InstrumentoDevido {
+  instrument_id: string;
+  moment: "pre" | "pos";
+  title: string;
+  instructions: string | null;
+  items: { id: string; text: string }[];
+  scale_min: number;
+  scale_max: number;
+  scale_labels: Record<string, string> | null;
+}
+
 export interface ProjetoConsent {
+  instrumentos: InstrumentoDevido[];
   project_id: string;
   title: string;
   description: string | null;
@@ -27,3 +39,18 @@ export async function pesquisaAluno(cvpId: string, body: Record<string, unknown>
   if (data?.error) throw new Error(data.error);
   return data;
 }
+
+/** Credencial de um módulo (PIN da sala + e-mail). No Paciente Virtual também vai o id da sala (cvpId). */
+export interface CredencialPesquisa { modulo: "vp" | "anamnese" | "soap" | "recon" | "doc" | "juri"; pin: string; email: string; cvpId?: string }
+
+/** Mesma chamada, com a credencial de qualquer módulo. */
+export async function pesquisaAlunoCred(cred: CredencialPesquisa, body: Record<string, unknown>): Promise<any> {
+  const { data, error } = await supabase.functions.invoke("pesquisa-aluno", {
+    body: { modulo: cred.modulo, pin: cred.pin, email: cred.email, cvp_id: cred.cvpId, ...body },
+  });
+  if (error) throw new Error(error.message || "erro");
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+export type ChamarPesquisa = (body: Record<string, unknown>) => Promise<any>;

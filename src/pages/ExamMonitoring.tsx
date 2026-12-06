@@ -13,6 +13,7 @@ import { ArrowLeft, Users, Loader2, Eye, Shield, AlertTriangle, Camera } from "l
 import { toast } from "sonner";
 import ExamAnswerReviewDialog, { getAnswerStatement, type ReviewAnswerRow } from "@/components/ExamAnswerReviewDialog";
 import { parseTeacherScore, saveTeacherReview, recalcSessionTotalDb } from "@/lib/exam-review";
+import { CalibracaoConfianca } from "@/components/CalibracaoConfianca";
 
 const PROCTORING_URL = `https://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/exam-proctoring`;
 
@@ -474,6 +475,8 @@ export default function ExamMonitoring() {
           <div className="mt-1 text-xs text-muted-foreground">{blocked > 0 ? "aguardando desbloqueio" : "nenhuma"}</div>
         </Card>
       </div>
+
+      <CalibracaoConfianca sessionIds={sessions.map((x) => x.id)} />
 
       <Card className="p-5">
         <div className="label-mono">Resultado para os alunos</div>

@@ -231,6 +231,7 @@ export default function ExamEditorPage() {
   const [proctoringBlockCopy, setProctoringBlockCopy] = useState(false);
   const [proctoringShuffleQ, setProctoringShuffleQ] = useState(false);
   const [proctoringShuffleAlt, setProctoringShuffleAlt] = useState(false);
+  const [askConfidence, setAskConfidence] = useState(false);
   const [proctoringPhoto, setProctoringPhoto] = useState(false);
   const [proctoringPeriodicPhotos, setProctoringPeriodicPhotos] = useState(false);
   const [proctoringPhotoInterval, setProctoringPhotoInterval] = useState("5");
@@ -401,6 +402,7 @@ export default function ExamEditorPage() {
           setProctoringBlockCopy(!!pc.blockCopyPaste);
           setProctoringShuffleQ(!!pc.shuffleQuestions);
           setProctoringShuffleAlt(!!pc.shuffleAlternatives);
+          setAskConfidence(!!pc.askConfidence);
           setProctoringPhoto(!!pc.requirePhoto);
           setProctoringPeriodicPhotos(!!pc.periodicPhotos);
           setProctoringPhotoInterval(String(pc.photoIntervalMinutes || 5));
@@ -1075,6 +1077,7 @@ export default function ExamEditorPage() {
         blockCopyPaste: proctoringBlockCopy,
         shuffleQuestions: proctoringShuffleQ,
         shuffleAlternatives: proctoringShuffleAlt,
+        askConfidence,
         requirePhoto: proctoringPhoto,
         periodicPhotos: proctoringPeriodicPhotos,
         photoIntervalMinutes: parseInt(proctoringPhotoInterval) || 5,
@@ -1459,6 +1462,9 @@ export default function ExamEditorPage() {
               </SettingRow>
               <SettingRow title="Embaralhar alternativas" hint="Alternativas de múltipla escolha em ordem aleatória">
                 <Switch checked={proctoringShuffleAlt} onCheckedChange={setProctoringShuffleAlt} />
+              </SettingRow>
+              <SettingRow title="Pedir a confiança em cada resposta" hint="Pesquisa: o aluno marca pouca, média ou muita confiança nas questões objetivas. Não muda a nota.">
+                <Switch checked={askConfidence} onCheckedChange={setAskConfidence} />
               </SettingRow>
               <SettingRow title="Foto de identificação" hint="Captura a webcam ao iniciar a prova">
                 <Switch checked={proctoringPhoto} onCheckedChange={setProctoringPhoto} />

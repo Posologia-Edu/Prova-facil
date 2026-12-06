@@ -15,7 +15,7 @@ import type { FichaVersao } from "@/lib/vp-ficha";
 import { fetchPublicVpCase, sessionModuleFor } from "@/lib/vp-catalog";
 import { vpAluno } from "@/lib/vp-aluno";
 import { pesquisaAluno, type ProjetoConsent } from "@/lib/pesquisa-aluno";
-import { MinhaParticipacaoDialog, ProjetoConsentDialog } from "@/components/vp-room/PesquisaConsent";
+import { InstrumentosDevidos, MinhaParticipacaoDialog, ProjetoConsentDialog } from "@/components/vp-room/PesquisaConsent";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 
 const RESEARCH_CONSENT_VERSION = "1.0";
@@ -80,6 +80,8 @@ export default function VirtualPatientRoom() {
       return [] as ProjetoConsent[];
     }
   };
+  // Ao concluir o atendimento, confere se há instrumento "pós" para responder.
+  useEffect(() => { if (sessionCompleted) void carregarProjetos(); }, [sessionCompleted]); // eslint-disable-line react-hooks/exhaustive-deps
   const [savingConsent, setSavingConsent] = useState(false);
   const [showPeerEvalNotice, setShowPeerEvalNotice] = useState(false);
   // Ficha eletrônica (P20): só nos casos v2; o chat informa se existe e qual versão da profissão.
@@ -885,8 +887,9 @@ export default function VirtualPatientRoom() {
         </DialogContent>
       </Dialog>
 
-      <ProjetoConsentDialog cvpId={cvpId!} projeto={projetoPendente} onDecided={() => { void carregarProjetos(); }} />
-      <MinhaParticipacaoDialog cvpId={cvpId!} open={showParticipacao} onOpenChange={setShowParticipacao} projetos={projetos} onChanged={() => { void carregarProjetos(); }} />
+      <ProjetoConsentDialog chamar={(body) => pesquisaAluno(cvpId!, body)} projeto={projetoPendente} onDecided={() => { void carregarProjetos(); }} />
+      <InstrumentosDevidos chamar={(body) => pesquisaAluno(cvpId!, body)} projetos={projetos} bloqueado={!!projetoPendente} onFim={() => { void carregarProjetos(); }} />
+      <MinhaParticipacaoDialog chamar={(body) => pesquisaAluno(cvpId!, body)} open={showParticipacao} onOpenChange={setShowParticipacao} projetos={projetos} onChanged={() => { void carregarProjetos(); }} />
 
       <Dialog open={showConsent} onOpenChange={(o) => { if (!o && consentState !== null) setShowConsent(false); }}>
         <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>

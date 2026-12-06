@@ -13,6 +13,7 @@ import ClassDetail from "./pages/ClassDetail";
 import Analytics from "./pages/Analytics";
 import Admin from "./pages/Admin";
 import PesquisaProjetos from "./pages/PesquisaProjetos";
+import { PesquisaConsentGate } from "./components/vp-room/PesquisaConsent";
 import StudentAuth from "./pages/StudentAuth";
 import StudentCheckin from "./pages/StudentCheckin";
 import StudentDashboard from "./pages/StudentDashboard";
@@ -371,13 +372,13 @@ export default function SystemRoutes() {
       <Route path="/osce/patient/:stationId" element={<ProtectedRoute><OsceVirtualPatient /></ProtectedRoute>} />
       <Route path="/osce/student/:accessCode" element={<StudentA11yShell><OsceStudentPortal /></StudentA11yShell>} />
       {/* Public Simulation route */}
-      <Route path="/simulation/join" element={<StudentA11yShell><SimulationJoin /></StudentA11yShell>} />
+      <Route path="/simulation/join" element={<StudentA11yShell><SimulationJoin /><PesquisaConsentGate modulo="anamnese" pinKey="sim_pin" emailKey="sim_email" /></StudentA11yShell>} />
       {/* Public SOAP route */}
-      <Route path="/simulation/soap/join" element={<StudentA11yShell><SoapJoin /></StudentA11yShell>} />
+      <Route path="/simulation/soap/join" element={<StudentA11yShell><SoapJoin /><PesquisaConsentGate modulo="soap" pinKey="soap_pin" emailKey="soap_email" /></StudentA11yShell>} />
       {/* Public Reconciliation route */}
-      <Route path="/simulation/reconciliation/join" element={<StudentA11yShell><ReconciliationJoin /></StudentA11yShell>} />
+      <Route path="/simulation/reconciliation/join" element={<StudentA11yShell><ReconciliationJoin /><PesquisaConsentGate modulo="recon" pinKey="recon_pin" emailKey="recon_email" /></StudentA11yShell>} />
       {/* Public Documentation route */}
-      <Route path="/simulation/documentation/join" element={<StudentA11yShell><DocumentationJoin /></StudentA11yShell>} />
+      <Route path="/simulation/documentation/join" element={<StudentA11yShell><DocumentationJoin /><PesquisaConsentGate modulo="doc" pinKey="doc_pin" emailKey="doc_email" /></StudentA11yShell>} />
       {/* Reconciliation routes */}
       <Route
         path="/simulations/reconciliation"
@@ -592,7 +593,7 @@ export default function SystemRoutes() {
       <Route path="/mock-trials" element={<ProtectedRoute><AppLayout><MockTrials /></AppLayout></ProtectedRoute>} />
       <Route path="/mock-trials/:id/edit" element={<ProtectedRoute><AppLayout><MockTrialEditor /></AppLayout></ProtectedRoute>} />
       {/* Public Mock Trial routes — accessed via StudentAuth PIN */}
-      <Route path="/mock-trial/portal/:accessCode" element={<StudentA11yShell><MockTrialStudent /></StudentA11yShell>} />
+      <Route path="/mock-trial/portal/:accessCode" element={<StudentA11yShell><MockTrialStudent /><PesquisaConsentGate modulo="juri" pinParam="accessCode" emailKey="mt_email" /></StudentA11yShell>} />
       <Route path="/mock-trial/judge/:accessCode" element={<MockTrialJudge />} />
       <Route path="/mock-trial/peer-eval/:token" element={<StudentA11yShell><MtPeerEvaluation /></StudentA11yShell>} />
       <Route path="/docs" element={<Documentation />} />

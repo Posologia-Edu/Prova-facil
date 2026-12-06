@@ -4,6 +4,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
+import { lerJuiz2, podeSegundoJuiz, ultimaSaida } from "../_shared/research-juiz2.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { registroDaAnamnese, indiceDoCaso } from "../_shared/soap-vp.ts";
 
@@ -93,7 +94,15 @@ serve(async (req) => {
     const userId = await getUserId(req);
     if (!userId) return unauthorized(corsHeaders);
 
-    const { response_id, criterios, force } = await req.json();
+    const corpo = await req.json();
+    const { response_id, force } = corpo;
+    const juiz2 = lerJuiz2(corpo.juiz2);
+    const guardada = juiz2 ? await ultimaSaida("soap_v2", String(response_id)) : null;
+    const criterios = Array.isArray(corpo.criterios) ? corpo.criterios : guardada?.rubric;
+    if (juiz2) {
+      const v = await podeSegundoJuiz(adminClient(), userId, corpo.project_id, "soap", String(response_id));
+      if (!v.ok) return json({ error: `Segundo juiz não permitido: ${v.motivo}.` }, 403);
+    }
     if (!response_id || !Array.isArray(criterios) || criterios.length === 0) return json({ error: "Dados incompletos" }, 400);
 
     const db = adminClient();
@@ -110,7 +119,7 @@ serve(async (req) => {
     if (!room || room.schema_version !== 2) return json({ error: "Esta sala não é do SOAP v2" }, 400);
 
     const { data: anteriorRow } = await db.from("soap_v2_avaliacoes").select("confirmada").eq("response_id", response_id).maybeSingle();
-    if (anteriorRow?.confirmada && !force) return json({ error: "Esta resposta já tem nota confirmada.", code: "confirmed" }, 409);
+    if (anteriorRow?.confirmada && !force && !juiz2) return json({ error: "Esta resposta já tem nota confirmada.", code: "confirmed" }, 409);
 
     // 2) O formulário SOAP e o aluno.
     const { data: soapForm } = await db.from("soap_forms").select("content_json").eq("id", resp.form_id).maybeSingle();
@@ -223,6 +232,7 @@ Pontue agora e retorne o JSON.`;
       ({ response, ...aiMeta } = await callAiWithFallback(
         {
           model: "google/gemini-2.5-pro",
+          ...(juiz2 ? { route: juiz2, noFallback: true } : {}),
           temperature: 0.2,
           messages: [{ role: "system", content: SYSTEM }, { role: "user", content: userMsg }],
         },
@@ -311,6 +321,15 @@ Pontue agora e retorne o JSON.`;
       origem: "ia",
     };
 
+    // Segundo juiz (pesquisa): o mesmo trabalho corrigido pelo OUTRO provedor, sem gravar nota nenhuma.
+    if (juiz2) {
+      await logAiOutput({
+        module: "soap_v2_juiz2", functionName: "grade-soap-v2", refTable: "soap_responses", refId: String(response_id), actorUserId: userId,
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", rubric: criterios, output: { ...parsed, _nota: sugerida },
+      });
+      return json({ juiz2: true, nota_sugerida: sugerida, provider: aiMeta.provider, model: aiMeta.model });
+    }
+
     // O detalhe (auditoria, iceberg, justificativas...) vai para a tabela PRIVADA, que o navegador do aluno não lê.
     // Em soap_responses (legível por anon) fica só a nota sugerida e a marca da versão.
     const { error: privErr } = await db.from("soap_v2_avaliacoes").upsert({
@@ -322,7 +341,7 @@ Pontue agora e retorne o JSON.`;
 
     await logAiOutput({
       module: "soap_v2", functionName: "grade-soap-v2", refTable: "soap_responses", refId: String(response_id), actorUserId: userId,
-      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", output: parsed,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", rubric: criterios, output: parsed,
     });
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {
