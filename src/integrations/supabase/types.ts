@@ -6589,6 +6589,217 @@ export type Database = {
           },
         ]
       }
+      research_consent_events: {
+        Row: {
+          at: string
+          event: string
+          id: string
+          ip: string | null
+          project_id: string
+          student_email: string
+          term_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          at?: string
+          event: string
+          id?: string
+          ip?: string | null
+          project_id: string
+          student_email: string
+          term_id: string
+        }
+        Update: {
+          at?: string
+          event?: string
+          id?: string
+          ip?: string | null
+          project_id?: string
+          student_email?: string
+          term_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_consent_events_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_consent_events_term_id_fkey"
+            columns: ["term_id"]
+            isOneToOne: false
+            referencedRelation: "research_terms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_consents: {
+        Row: {
+          decided_at: string
+          decided_ip: string | null
+          decision: string
+          id: string
+          project_id: string
+          revoked_at: string | null
+          student_email: string
+          term_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          decided_at?: string
+          decided_ip?: string | null
+          decision: string
+          id?: string
+          project_id: string
+          revoked_at?: string | null
+          student_email: string
+          term_id: string
+        }
+        Update: {
+          decided_at?: string
+          decided_ip?: string | null
+          decision?: string
+          id?: string
+          project_id?: string
+          revoked_at?: string | null
+          student_email?: string
+          term_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_consents_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_consents_term_id_fkey"
+            columns: ["term_id"]
+            isOneToOne: false
+            referencedRelation: "research_terms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_project_classes: {
+        Row: {
+          class_id: string
+          condition_label: string | null
+          created_at: string
+          id: string
+          modules: string[]
+          project_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          class_id: string
+          condition_label?: string | null
+          created_at?: string
+          id?: string
+          modules?: string[]
+          project_id: string
+        }
+        Update: {
+          class_id?: string
+          condition_label?: string | null
+          created_at?: string
+          id?: string
+          modules?: string[]
+          project_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_project_classes_class_id_fkey"
+            columns: ["class_id"]
+            isOneToOne: false
+            referencedRelation: "classes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_project_classes_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_projects: {
+        Row: {
+          cep_approved_at: string | null
+          cep_number: string | null
+          created_at: string
+          description: string | null
+          id: string
+          owner_id: string
+          status: string
+          title: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          cep_approved_at?: string | null
+          cep_number?: string | null
+          created_at?: string
+          description?: string | null
+          id?: string
+          owner_id: string
+          status?: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          cep_approved_at?: string | null
+          cep_number?: string | null
+          created_at?: string
+          description?: string | null
+          id?: string
+          owner_id?: string
+          status?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      research_terms: {
+        Row: {
+          body: string
+          created_at: string
+          id: string
+          project_id: string
+          published_at: string | null
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          body: string
+          created_at?: string
+          id?: string
+          project_id: string
+          published_at?: string | null
+          version: number
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          id?: string
+          project_id?: string
+          published_at?: string | null
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_terms_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sct_exams: {
         Row: {
           class_id: string | null
