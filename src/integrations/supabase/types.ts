@@ -110,6 +110,58 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_outputs: {
+        Row: {
+          actor_user_id: string | null
+          created_at: string
+          fallback_reason: string | null
+          function_name: string
+          id: string
+          input_sha256: string | null
+          model: string | null
+          module: string
+          output: Json | null
+          prompt_sha256: string | null
+          provider: string | null
+          ref_id: string | null
+          ref_table: string | null
+          rubric_version: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          actor_user_id?: string | null
+          created_at?: string
+          fallback_reason?: string | null
+          function_name: string
+          id?: string
+          input_sha256?: string | null
+          model?: string | null
+          module: string
+          output?: Json | null
+          prompt_sha256?: string | null
+          provider?: string | null
+          ref_id?: string | null
+          ref_table?: string | null
+          rubric_version?: string | null
+        }
+        Update: {
+          actor_user_id?: string | null
+          created_at?: string
+          fallback_reason?: string | null
+          function_name?: string
+          id?: string
+          input_sha256?: string | null
+          model?: string | null
+          module?: string
+          output?: Json | null
+          prompt_sha256?: string | null
+          provider?: string | null
+          ref_id?: string | null
+          ref_table?: string | null
+          rubric_version?: string | null
+        }
+        Relationships: []
+      }
       ai_provider_state: {
         Row: {
           key: string
