@@ -12,6 +12,7 @@ import Classes from "./pages/Classes";
 import ClassDetail from "./pages/ClassDetail";
 import Analytics from "./pages/Analytics";
 import Admin from "./pages/Admin";
+import PesquisaProjetos from "./pages/PesquisaProjetos";
 import StudentAuth from "./pages/StudentAuth";
 import StudentCheckin from "./pages/StudentCheckin";
 import StudentDashboard from "./pages/StudentDashboard";
@@ -139,6 +140,14 @@ export default function SystemRoutes() {
       <Route path="/student/portfolio" element={<StudentA11yShell><StudentPortfolio /></StudentA11yShell>} />
 
       {/* Teacher routes */}
+      <Route
+        path="/pesquisa"
+        element={
+          <ProtectedRoute requireAdmin>
+            <AppLayout><PesquisaProjetos /></AppLayout>
+          </ProtectedRoute>
+        }
+      />
       <Route
         path="/admin"
         element={

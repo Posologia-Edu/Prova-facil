@@ -14,6 +14,8 @@ import { EncounterIntroDialog, EncounterStrip, EncounterTimer, introKey, timerKe
 import type { FichaVersao } from "@/lib/vp-ficha";
 import { fetchPublicVpCase, sessionModuleFor } from "@/lib/vp-catalog";
 import { vpAluno } from "@/lib/vp-aluno";
+import { pesquisaAluno, type ProjetoConsent } from "@/lib/pesquisa-aluno";
+import { MinhaParticipacaoDialog, ProjetoConsentDialog } from "@/components/vp-room/PesquisaConsent";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 
 const RESEARCH_CONSENT_VERSION = "1.0";
@@ -65,6 +67,19 @@ export default function VirtualPatientRoom() {
   const seenMsgKeysRef = useRef<Set<string>>(new Set());
   const [consentState, setConsentState] = useState<null | boolean>(null);
   const [showConsent, setShowConsent] = useState(false);
+  // Projetos de pesquisa ativos da turma que incluem este módulo. Quando há projeto, o termo dele substitui o consentimento antigo.
+  const [projetos, setProjetos] = useState<ProjetoConsent[]>([]);
+  const [showParticipacao, setShowParticipacao] = useState(false);
+  const projetoPendente = projetos.find((p) => p.decisao === "pendente") || null;
+  const carregarProjetos = async () => {
+    try {
+      const r = await pesquisaAluno(cvpId!, { action: "pendentes" });
+      setProjetos(r?.ok ? (r.projetos as ProjetoConsent[]) : []);
+      return r?.ok ? (r.projetos as ProjetoConsent[]) : [];
+    } catch {
+      return [] as ProjetoConsent[];
+    }
+  };
   const [savingConsent, setSavingConsent] = useState(false);
   const [showPeerEvalNotice, setShowPeerEvalNotice] = useState(false);
   // Ficha eletrônica (P20): só nos casos v2; o chat informa se existe e qual versão da profissão.
@@ -129,7 +144,7 @@ export default function VirtualPatientRoom() {
   let introSeen = true;
   try { introSeen = sessionStorage.getItem(introKey(sessionId, encounter)) === "1"; } catch { /* sem armazenamento: não insiste */ }
   void introTick;
-  const introOpen = !!activeBrief && !sessionCompleted && !rolesPending && !showConsent && (!introSeen || introManual);
+  const introOpen = !!activeBrief && !sessionCompleted && !rolesPending && !showConsent && !projetoPendente && (!introSeen || introManual);
   const confirmIntro = () => {
     try {
       sessionStorage.setItem(introKey(sessionId, encounter), "1");
@@ -322,7 +337,9 @@ export default function VirtualPatientRoom() {
 
     const rc = d.consent ?? null;
     setConsentState(rc);
-    if (rc === null && !isTreinoRef.current) setShowConsent(true);
+    // Se a turma tem projeto de pesquisa ativo neste módulo, o termo do projeto vale no lugar do consentimento antigo.
+    const proj = isTreinoRef.current ? [] : await carregarProjetos();
+    if (rc === null && !isTreinoRef.current && proj.length === 0) setShowConsent(true);
   };
 
   const sendMessage = async () => {
@@ -624,6 +641,11 @@ export default function VirtualPatientRoom() {
             </StatusBadge>
           )}
           {sessionCompleted && <StatusBadge tone="ok" dot>Concluído</StatusBadge>}
+          {projetos.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => setShowParticipacao(true)} title="Ver ou mudar sua decisão sobre a pesquisa">
+              <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />Minha participação
+            </Button>
+          )}
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -862,6 +884,9 @@ export default function VirtualPatientRoom() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ProjetoConsentDialog cvpId={cvpId!} projeto={projetoPendente} onDecided={() => { void carregarProjetos(); }} />
+      <MinhaParticipacaoDialog cvpId={cvpId!} open={showParticipacao} onOpenChange={setShowParticipacao} projetos={projetos} onChanged={() => { void carregarProjetos(); }} />
 
       <Dialog open={showConsent} onOpenChange={(o) => { if (!o && consentState !== null) setShowConsent(false); }}>
         <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>

@@ -41,7 +41,7 @@ export type Elegibilidade = { ok: true } | { ok: false; motivo: string };
  *  - projeto coletando e turma vinculada com o módulo incluído;
  *  - atividade feita a partir da data do parecer (atividadeEm);
  *  - o aluno aceitou a versão vigente e não revogou;
- *  - em atividade de grupo (grupoEmails), nenhum integrante recusou ou revogou.
+ *  - em atividade de grupo (grupoEmails), TODOS os integrantes aceitaram (a conversa contém as falas de todos).
  */
 export async function elegivelNoProjeto(db: Db, a: {
   projectId: string; classId: string; modulo: string; email: string; atividadeEm: string; grupoEmails?: string[];
@@ -57,7 +57,7 @@ export async function elegivelNoProjeto(db: Db, a: {
 
   for (const outro of (a.grupoEmails || []).map(normEmail).filter((e) => e && e !== normEmail(a.email))) {
     const d = await decisaoDoAluno(db, a.projectId, outro);
-    if (d.decisao === "recusado" || d.decisao === "revogado") return { ok: false, motivo: "um integrante do grupo recusou ou revogou" };
+    if (d.decisao !== "aceito") return { ok: false, motivo: d.decisao === "pendente" ? "um integrante do grupo ainda não respondeu" : "um integrante do grupo recusou ou revogou" };
   }
   return { ok: true };
 }

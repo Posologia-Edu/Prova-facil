@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   Crown,
+  FlaskConical,
   Globe,
   Lock,
   LogOut,
@@ -186,6 +187,9 @@ export function AppSidebar() {
             <DropdownMenuItem onSelect={() => navigate("/contato")}><MessageSquare className="mr-2 h-4 w-4" />Contato</DropdownMenuItem>
             {isAdmin && (
               <DropdownMenuItem onSelect={() => navigate("/admin")}><ShieldCheck className="mr-2 h-4 w-4" />{t("nav_admin")}</DropdownMenuItem>
+            )}
+            {isAdmin && (
+              <DropdownMenuItem onSelect={() => navigate("/pesquisa")}><FlaskConical className="mr-2 h-4 w-4" />Pesquisa</DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
             <DropdownMenuSub>
