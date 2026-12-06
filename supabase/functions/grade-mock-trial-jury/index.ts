@@ -8,6 +8,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { forbidden, getUserId, unauthorized } from "../_shared/auth-guard.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput } from "../_shared/ai-output-log.ts";
 import { AI_ADVOCACY_CRITERIA, SCORE_BANDS, weightedCriteriaScore } from "../_shared/mock-trial-rubrics.ts";
 import { DATA_NOTICE, formatResponses, rubricToPrompt, saveAiEvaluations, validateEvaluationCall } from "../_shared/mock-trial-ai.ts";
 
@@ -169,7 +170,7 @@ ${text("defense")}
 
 Retorne via tool call sua avaliação estruturada.`;
 
-    const { response: aiResp, provider, model } = await callAiWithFallback({
+    const { response: aiResp, provider, model, fallbackReason } = await callAiWithFallback({
       model: "pro",
       messages: [
         {
@@ -270,6 +271,11 @@ Retorne via tool call sua avaliação estruturada.`;
     ];
 
     await saveAiEvaluations(sb, rows, { provider, model });
+    await logAiOutput({
+      module: "juri", functionName: "grade-mock-trial-jury", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
+      meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia desempenhos de Júri Simulado clínico de forma rigorosa, justa e baseada em evidências.", input: prompt,
+      rubricVersion: "juri_advocacia", output: raw,
+    });
 
     return new Response(
       JSON.stringify({ ok: true, evaluation: { prosecution, defense }, provider, model }),

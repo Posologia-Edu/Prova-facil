@@ -3,6 +3,7 @@
 // o gabarito. O navegador (do aluno ou do professor) não envia nenhum desses dados, e o roteiro e o gabarito nunca saem daqui.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { registroDaAnamnese, indiceDoCaso } from "../_shared/soap-vp.ts";
 
@@ -216,9 +217,10 @@ ${JSON.stringify(criterios)}
 Pontue agora e retorne o JSON.`;
 
     // 429 (limite de taxa do Google): até 3 novas tentativas, esperando o Retry-After ou 8, 16 e 32 s.
+    let aiMeta: AiMeta = {};
     let response: Response | null = null;
     for (let attempt = 0; attempt <= 3; attempt++) {
-      ({ response } = await callAiWithFallback(
+      ({ response, ...aiMeta } = await callAiWithFallback(
         {
           model: "google/gemini-2.5-pro",
           temperature: 0.2,
@@ -318,6 +320,10 @@ Pontue agora e retorne o JSON.`;
     // Corrigir de novo desfaz a confirmação: a nota oficial (admin_score) também sai até o professor confirmar a nova sugestão.
     await db.from("soap_responses").update({ ai_score: sugerida, admin_score: null, ai_feedback_json: { rubric_version: "soap_v2" } }).eq("id", response_id);
 
+    await logAiOutput({
+      module: "soap_v2", functionName: "grade-soap-v2", refTable: "soap_responses", refId: String(response_id), actorUserId: userId,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", output: parsed,
+    });
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {
     console.error("grade-soap-v2 error:", e);

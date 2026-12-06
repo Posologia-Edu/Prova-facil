@@ -3,6 +3,7 @@
 // quatro documentos da dupla. O navegador só manda os critérios e a conferência automática (avisos) que o professor viu.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
@@ -158,9 +159,10 @@ ${JSON.stringify(criterios)}
 Pontue agora e retorne o JSON.`;
 
     // 429 (limite de taxa do Google): até 3 novas tentativas, esperando o Retry-After ou 8, 16 e 32 s.
+    let aiMeta: AiMeta = {};
     let response: Response | null = null;
     for (let attempt = 0; attempt <= 3; attempt++) {
-      ({ response } = await callAiWithFallback(
+      ({ response, ...aiMeta } = await callAiWithFallback(
         { model: "google/gemini-2.5-pro", temperature: 0.2, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: userMsg }] },
         { userId, promptType: "grade-doc-v2" },
       ));
@@ -224,6 +226,10 @@ Pontue agora e retorne o JSON.`;
     }, { onConflict: "response_id" });
     if (privErr) return json({ error: `Não foi possível salvar a sugestão: ${privErr.message}` }, 500);
 
+    await logAiOutput({
+      module: "doc_v2", functionName: "grade-doc-v2", refTable: "documentation_v2_respostas", refId: String(response_id), actorUserId: userId,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "doc_v2", output: parsed,
+    });
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {
     console.error("grade-doc-v2 error:", e);

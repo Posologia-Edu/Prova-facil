@@ -2,6 +2,7 @@
 // comparando com o roteiro do paciente. É só uma sugestão: o professor revisa e confirma na tela.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
@@ -48,9 +49,10 @@ ${JSON.stringify(criterios)}
 Pontue agora e retorne o JSON.`;
 
     // 429 (limite de taxa do Google): até 3 novas tentativas, esperando o Retry-After ou 8, 16 e 32 s.
+    let aiMeta: AiMeta = {};
     let response: Response | null = null;
     for (let attempt = 0; attempt <= 3; attempt++) {
-      ({ response } = await callAiWithFallback(
+      ({ response, ...aiMeta } = await callAiWithFallback(
         {
           model: "google/gemini-2.5-pro",
           temperature: 0.2,
@@ -92,6 +94,10 @@ Pontue agora e retorne o JSON.`;
       if (nota !== null && Number.isNaN(nota)) continue;
       out[id] = { nota, justificativa: String(v?.justificativa || "").slice(0, 400) };
     }
+    await logAiOutput({
+      module: "anamnese", functionName: "grade-anamnesis-record", refTable: "simulation_rooms", refId: String(room_id), actorUserId: userId,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "anamnese_registro", output: parsed,
+    });
     return json({ criterios: out, comentario: String(parsed?.comentario || "").slice(0, 800) });
   } catch (e) {
     console.error("grade-anamnesis-record error:", e);

@@ -8,6 +8,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { forbidden, getUserId, unauthorized } from "../_shared/auth-guard.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput } from "../_shared/ai-output-log.ts";
 import { AI_JURY_CRITERIA, SCORE_BANDS, weightedCriteriaScore } from "../_shared/mock-trial-rubrics.ts";
 import { DATA_NOTICE, formatResponses, rubricToPrompt, saveAiEvaluations, validateEvaluationCall } from "../_shared/mock-trial-ai.ts";
 
@@ -144,7 +145,7 @@ ${text("defense")}
 
 Retorne via tool call a avaliação estruturada do júri técnico.`;
 
-    const { response: aiResp, provider, model } = await callAiWithFallback({
+    const { response: aiResp, provider, model, fallbackReason } = await callAiWithFallback({
       model: "pro",
       messages: [
         { role: "system", content: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas." },
@@ -208,6 +209,11 @@ Retorne via tool call a avaliação estruturada do júri técnico.`;
       ai_generated: true,
       edited_by_teacher: false,
     }], { provider, model });
+    await logAiOutput({
+      module: "juri_painel", functionName: "grade-mock-trial-jury-panel", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
+      meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas.", input: prompt,
+      rubricVersion: "juri_tecnico", output: raw,
+    });
 
     return new Response(JSON.stringify({ ok: true, evaluation, provider, model }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },

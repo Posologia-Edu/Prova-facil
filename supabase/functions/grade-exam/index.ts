@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput } from "../_shared/ai-output-log.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -171,7 +172,7 @@ Responda APENAS no formato JSON:
 {"score": <número>, "feedback": "<justificativa>"}`;
 
       try {
-        const { response: aiResponse, provider } = await callAiWithFallback({
+        const { response: aiResponse, provider, model: aiModel, fallbackReason: aiFallback } = await callAiWithFallback({
           messages: [
             { role: "system", content: "Você é um avaliador acadêmico justo e construtivo. Sempre responda em JSON válido." },
             { role: "user", content: prompt },
@@ -206,6 +207,11 @@ Responda APENAS no formato JSON:
             .eq("id", answer.id)
             .eq("grading_status", "pending");
           if (updErr) console.error("Erro ao gravar a nota da IA:", answer.id, updErr);
+          await logAiOutput({
+            module: "prova", functionName: "grade-exam", refTable: "student_answers", refId: String(answer.id), actorUserId: userId as string,
+            meta: { provider, model: aiModel, fallbackReason: aiFallback }, systemPrompt: "Você é um avaliador acadêmico justo e construtivo. Sempre responda em JSON válido.", input: prompt,
+            rubricVersion: "prova_dissertativa", output: parsed,
+          });
         }
       } catch (aiErr) {
         console.error("Error grading answer:", answer.id, aiErr);

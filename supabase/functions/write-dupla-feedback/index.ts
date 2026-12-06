@@ -4,6 +4,7 @@
 // Autorização: só o dono da sala (login).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { conferirFeedback, sistemaFeedback } from "../_shared/feedback-voz.ts";
 
@@ -64,13 +65,14 @@ Escreva agora o feedback.`;
     let texto = "";
     let problemas: string[] = [];
     // Até duas tentativas: na segunda, o modelo recebe a lista do que ficou fora do guia de voz.
+    let aiMeta: AiMeta = {};
     for (let tentativa = 0; tentativa < 2; tentativa++) {
       const extra = tentativa === 0 || !texto
         ? ""
         : `\n\nO texto anterior saiu do guia de voz: ${problemas.join("; ")}. Reescreva corrigindo isso, mantendo os fatos. Texto anterior:\n${texto}`;
       let response: Response | null = null;
       for (let t429 = 0; t429 <= 2; t429++) {
-        ({ response } = await callAiWithFallback(
+        ({ response, ...aiMeta } = await callAiWithFallback(
           { model: "google/gemini-2.5-pro", route: "google", temperature: 0.9, messages: [{ role: "system", content: system }, { role: "user", content: entrada + extra }] },
           { userId, promptType: "write-dupla-feedback" },
         ));
@@ -91,6 +93,10 @@ Escreva agora o feedback.`;
       if (problemas.length === 0) break;
     }
     if (!texto) return json({ error: "A IA devolveu um texto vazio. Tente de novo." }, 502);
+    await logAiOutput({
+      module: "feedback_dupla", functionName: "write-dupla-feedback", refTable: "simulation_rooms", refId: room_id ? String(room_id) : null, actorUserId: userId,
+      meta: aiMeta, systemPrompt: system, input: entrada, rubricVersion: "feedback_voz_humana", output: { texto, avisos: problemas },
+    });
     // Se ainda sobrou algo, devolve o texto mesmo assim, com o aviso: o professor revisa de qualquer jeito.
     return json({ feedback: texto, avisos: problemas });
   } catch (e) {

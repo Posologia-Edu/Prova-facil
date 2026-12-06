@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { GEMINI_MODELS, callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { adminClient, getUserId, forbidden } from "../_shared/auth-guard.ts";
 import { loadVpCase } from "../_shared/vp-cases.ts";
 import { getProfessionalLens, penalidadesDoCaso, penaltyTableText, safetyErrorTailText, type PenalidadeCritica } from "../_shared/vp-rubrics.ts";
@@ -508,10 +509,11 @@ Avalie agora seguindo rigorosamente as regras do system prompt.`;
     const segurancaPromise = auditarSeguranca(gradingModel, transcript, fichaEnabled ? fichaText : "", gabaritoText, penalidades);
 
     let gradeResult: any = null;
+    let aiMeta: AiMeta = {};
     let rawResponse = "";
     let lastError = "";
     for (let attempt = 1; attempt <= MAX_ATTEMPTS && !gradeResult; attempt++) {
-      const { response } = await callAiWithFallback({
+      const { response, ...metaChamada } = await callAiWithFallback({
         model: gradingModel,
         temperature: 0.2,
         messages: [
@@ -527,6 +529,7 @@ Avalie agora seguindo rigorosamente as regras do system prompt.`;
         tool_choice: { type: "function", function: { name: "submit_grading" } },
       });
 
+      aiMeta = metaChamada;
       if (!response.ok) {
         lastError = await response.text();
         console.error(`AI error (attempt ${attempt}):`, response.status, lastError);
@@ -695,6 +698,10 @@ Avalie agora seguindo rigorosamente as regras do system prompt.`;
       const { error: insertErr } = await supabase.from("virtual_patient_grades").insert(payload);
       if (insertErr) console.error("Failed to save grade:", insertErr);
     }
+    await logAiOutput({
+      module: "vp", functionName: "grade-virtual-patient", refTable: "virtual_patient_sessions", refId: String(session_id), actorUserId: userId,
+      meta: aiMeta, systemPrompt: systemPrompt, input: userContent, rubricVersion: payload.rubric_version, output: gradeResult,
+    });
 
     return new Response(JSON.stringify({
       success: true,

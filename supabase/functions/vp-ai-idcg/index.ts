@@ -4,6 +4,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { checkResearchAccess } from "../_shared/research-access.ts";
 
 const corsHeaders = {
@@ -153,9 +154,10 @@ ${transcript}
 Aplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
 
         // 429 (limite de taxa do Google): até 3 novas tentativas, esperando o Retry-After ou 8, 16 e 32 s.
+        let aiMeta: AiMeta = {};
         let response: Response | null = null;
         for (let attempt = 0; attempt <= 3; attempt++) {
-          ({ response } = await callAiWithFallback({
+          ({ response, ...aiMeta } = await callAiWithFallback({
             model: "google/gemini-2.5-pro",
             messages: [
               { role: "system", content: SYSTEM },
@@ -257,6 +259,10 @@ Aplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
           .upsert(payload, { onConflict: "session_id,evaluator_id" });
         if (upErr) { errors[sid] = upErr.message; continue; }
 
+        await logAiOutput({
+          module: "vp", functionName: "vp-ai-idcg", refTable: "virtual_patient_sessions", refId: sid, actorUserId: userId,
+          meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "idcg-isc", output: parsed,
+        });
         results[sid] = { idcg_score: idcgScore, isc_score: iscScore, isc_count: iscCount };
       } catch (e) {
         errors[sid] = (e as Error).message;
