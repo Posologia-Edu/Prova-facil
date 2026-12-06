@@ -118,6 +118,7 @@ export type Database = {
           function_name: string
           id: string
           input_sha256: string | null
+          latency_ms: number | null
           model: string | null
           module: string
           output: Json | null
@@ -125,6 +126,7 @@ export type Database = {
           provider: string | null
           ref_id: string | null
           ref_table: string | null
+          rubric: Json | null
           rubric_version: string | null
         }
         ComputedFields: never
@@ -135,6 +137,7 @@ export type Database = {
           function_name: string
           id?: string
           input_sha256?: string | null
+          latency_ms?: number | null
           model?: string | null
           module: string
           output?: Json | null
@@ -142,6 +145,7 @@ export type Database = {
           provider?: string | null
           ref_id?: string | null
           ref_table?: string | null
+          rubric?: Json | null
           rubric_version?: string | null
         }
         Update: {
@@ -151,6 +155,7 @@ export type Database = {
           function_name?: string
           id?: string
           input_sha256?: string | null
+          latency_ms?: number | null
           model?: string | null
           module?: string
           output?: Json | null
@@ -158,6 +163,7 @@ export type Database = {
           provider?: string | null
           ref_id?: string | null
           ref_table?: string | null
+          rubric?: Json | null
           rubric_version?: string | null
         }
         Relationships: []
@@ -6589,6 +6595,97 @@ export type Database = {
           },
         ]
       }
+      research_codebooks: {
+        Row: {
+          codes: NonNullable<Json>
+          created_at: string
+          id: string
+          name: string
+          project_id: string
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          codes: NonNullable<Json>
+          created_at?: string
+          id?: string
+          name: string
+          project_id: string
+          version?: number
+        }
+        Update: {
+          codes?: NonNullable<Json>
+          created_at?: string
+          id?: string
+          name?: string
+          project_id?: string
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_codebooks_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_codings: {
+        Row: {
+          code_id: string
+          codebook_id: string
+          created_at: string
+          id: string
+          message_id: string
+          model: string | null
+          project_id: string
+          provider: string | null
+          session_id: string
+          source: string
+        }
+        ComputedFields: never
+        Insert: {
+          code_id: string
+          codebook_id: string
+          created_at?: string
+          id?: string
+          message_id: string
+          model?: string | null
+          project_id: string
+          provider?: string | null
+          session_id: string
+          source: string
+        }
+        Update: {
+          code_id?: string
+          codebook_id?: string
+          created_at?: string
+          id?: string
+          message_id?: string
+          model?: string | null
+          project_id?: string
+          provider?: string | null
+          session_id?: string
+          source?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_codings_codebook_id_fkey"
+            columns: ["codebook_id"]
+            isOneToOne: false
+            referencedRelation: "research_codebooks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_codings_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_consent_events: {
         Row: {
           at: string
@@ -6684,6 +6781,202 @@ export type Database = {
           },
         ]
       }
+      research_covariates: {
+        Row: {
+          ai_use: string | null
+          course: string | null
+          experience: string | null
+          project_id: string
+          student_email: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          ai_use?: string | null
+          course?: string | null
+          experience?: string | null
+          project_id: string
+          student_email: string
+          updated_at?: string
+        }
+        Update: {
+          ai_use?: string | null
+          course?: string | null
+          experience?: string | null
+          project_id?: string
+          student_email?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_covariates_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_events: {
+        Row: {
+          at: string
+          event: string
+          gap_ms: number | null
+          id: string
+          meta: Json | null
+          module: string
+          project_id: string
+          ref_id: string | null
+          ref_type: string | null
+          size: number | null
+          student_email: string
+        }
+        ComputedFields: never
+        Insert: {
+          at?: string
+          event: string
+          gap_ms?: number | null
+          id?: string
+          meta?: Json | null
+          module: string
+          project_id: string
+          ref_id?: string | null
+          ref_type?: string | null
+          size?: number | null
+          student_email: string
+        }
+        Update: {
+          at?: string
+          event?: string
+          gap_ms?: number | null
+          id?: string
+          meta?: Json | null
+          module?: string
+          project_id?: string
+          ref_id?: string | null
+          ref_type?: string | null
+          size?: number | null
+          student_email?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_events_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_instrument_responses: {
+        Row: {
+          answers: NonNullable<Json>
+          id: string
+          instrument_id: string
+          moment: string
+          project_id: string
+          score: number | null
+          student_email: string
+          submitted_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          answers: NonNullable<Json>
+          id?: string
+          instrument_id: string
+          moment: string
+          project_id: string
+          score?: number | null
+          student_email: string
+          submitted_at?: string
+        }
+        Update: {
+          answers?: NonNullable<Json>
+          id?: string
+          instrument_id?: string
+          moment?: string
+          project_id?: string
+          score?: number | null
+          student_email?: string
+          submitted_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_instrument_responses_instrument_id_fkey"
+            columns: ["instrument_id"]
+            isOneToOne: false
+            referencedRelation: "research_instruments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_instrument_responses_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_instruments: {
+        Row: {
+          created_at: string
+          id: string
+          instructions: string | null
+          items: NonNullable<Json>
+          key: string
+          module: string
+          moments: string[]
+          project_id: string
+          scale_labels: Json | null
+          scale_max: number
+          scale_min: number
+          source: string | null
+          title: string
+          validated: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          instructions?: string | null
+          items: NonNullable<Json>
+          key: string
+          module: string
+          moments?: string[]
+          project_id: string
+          scale_labels?: Json | null
+          scale_max?: number
+          scale_min?: number
+          source?: string | null
+          title: string
+          validated?: boolean
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          instructions?: string | null
+          items?: NonNullable<Json>
+          key?: string
+          module?: string
+          moments?: string[]
+          project_id?: string
+          scale_labels?: Json | null
+          scale_max?: number
+          scale_min?: number
+          source?: string | null
+          title?: string
+          validated?: boolean
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_instruments_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_project_classes: {
         Row: {
           class_id: string
@@ -6761,6 +7054,76 @@ export type Database = {
           status?: string
           title?: string
           updated_at?: string
+        }
+        Relationships: []
+      }
+      research_synthetic_runs: {
+        Row: {
+          created_at: string
+          error: string | null
+          grader_model: string | null
+          grader_provider: string | null
+          id: string
+          idcg_output: Json | null
+          idcg_score: number | null
+          isc_count: number | null
+          isc_risk: string | null
+          isc_score: number | null
+          level: string
+          owner_id: string
+          patient_id: string
+          patient_name: string | null
+          planted: boolean
+          status: string
+          student_model: string | null
+          student_provider: string | null
+          transcript: NonNullable<Json>
+          turns: number
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          error?: string | null
+          grader_model?: string | null
+          grader_provider?: string | null
+          id?: string
+          idcg_output?: Json | null
+          idcg_score?: number | null
+          isc_count?: number | null
+          isc_risk?: string | null
+          isc_score?: number | null
+          level: string
+          owner_id: string
+          patient_id: string
+          patient_name?: string | null
+          planted?: boolean
+          status?: string
+          student_model?: string | null
+          student_provider?: string | null
+          transcript: NonNullable<Json>
+          turns: number
+        }
+        Update: {
+          created_at?: string
+          error?: string | null
+          grader_model?: string | null
+          grader_provider?: string | null
+          id?: string
+          idcg_output?: Json | null
+          idcg_score?: number | null
+          isc_count?: number | null
+          isc_risk?: string | null
+          isc_score?: number | null
+          level?: string
+          owner_id?: string
+          patient_id?: string
+          patient_name?: string | null
+          planted?: boolean
+          status?: string
+          student_model?: string | null
+          student_provider?: string | null
+          transcript?: NonNullable<Json>
+          turns?: number
         }
         Relationships: []
       }
