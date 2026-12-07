@@ -229,7 +229,8 @@ Retorne via tool call a avaliação estruturada do júri técnico.`;
     await logAiOutput({
       module: "juri_painel", functionName: "grade-mock-trial-jury-panel", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
       meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas.", input: prompt,
-      rubricVersion: "juri_tecnico", output: raw,
+      // _nota guarda a nota geral que a IA deu, para o pacote de pesquisa comparar com a nota final mesmo se o docente editar.
+      rubricVersion: "juri_tecnico", output: { ...raw, _nota: { jury: evaluation.score } },
     });
 
     return new Response(JSON.stringify({ ok: true, evaluation, provider, model }), {

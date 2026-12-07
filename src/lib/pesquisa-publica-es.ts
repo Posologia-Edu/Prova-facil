@@ -120,7 +120,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
       ],
       analises: [
         { nome: "Corrección por rúbrica (IDCG e ISC)", desc: "Una IA aplica la rúbrica a toda la conversación y devuelve los indicadores. El prompt y la versión de la rúbrica quedan registrados.", selo: "teste", refs: ["kane"] },
-        { nome: "Segundo juez e informe de concordancia", desc: "Un segundo modelo, de otro proveedor y sin cambio automático a reserva, aplica de nuevo el IDCG. El informe compara a los dos jueces y al docente con sesgo, límites de Bland-Altman, ICC, kappa ponderado y Spearman.", selo: "teste", refs: ["zheng", "bland", "shrout", "koo", "cohen68", "kottner"] },
+        { nome: "Segundo juez e informe de concordancia", desc: "Un segundo modelo, de otro proveedor y sin cambio automático a reserva, aplica de nuevo el IDCG y la nota final de 0 a 10. El informe compara a los dos jueces y al docente con sesgo, límites de Bland-Altman, ICC, kappa ponderado y Spearman.", selo: "teste", refs: ["zheng", "bland", "shrout", "koo", "cohen68", "kottner"] },
         { nome: "Codificación de las intervenciones", desc: "La IA propone un código por intervención del estudiante, a partir de un libro de códigos. El investigador lo revisa y el sistema calcula el kappa entre la IA y la revisión humana. El libro inicial tiene 12 códigos y es un punto de partida sin validación en la literatura.", selo: "teste", refs: ["oconnor"] },
         { nome: "Estudiante sintético", desc: "Una IA hace el papel de estudiante en cuatro niveles (excelente, mediano, débil y uno con un error de seguridad plantado) y conversa con el paciente real. Muestra si la rúbrica separa los niveles y detecta el error. Queda en una tabla propia y nunca entra en los datos de estudiantes reales.", selo: "teste", refs: ["kane"] },
       ],
@@ -130,7 +130,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
         { titulo: "Perfil de las preguntas del estudiante", desc: "Frecuencia de preguntas abiertas, indagación de seguridad y acogida, mediante codificación con revisión humana y kappa.", refs: ["oconnor"] },
       ],
       limites: [
-        "El segundo juez cubre el IDCG. La nota final de 0 a 10 no tiene segundo juez.",
+        "El segundo juez cubre el IDCG y la nota final de 0 a 10, pero solo en sesiones de salas del propio administrador del proyecto.",
         "El paciente es una IA y puede responder fuera del guion. Por eso se registra la procedencia de cada respuesta.",
         "El libro de códigos inicial no fue validado. Le corresponde al investigador revisarlo.",
         "El estudiante sintético verifica la rúbrica; no reemplaza a participantes reales.",
@@ -160,14 +160,14 @@ export const PESQUISA_ES: ConteudoPesquisa = {
       ],
       analises: [
         { nome: "Puntaje del formulario del observador", desc: "Un puntaje por ronda, con la fecha de envío y la marca de reposición, listo para el análisis descriptivo o la comparación entre grupos.", selo: "teste" },
-        { nome: "Corrección del registro por IA", desc: "La IA puntúa el registro escrito del estudiante según los criterios del guion. La salida queda guardada con la rúbrica usada, lo que permite auditar cada nota.", selo: "teste", refs: ["jonsson"] },
+        { nome: "Corrección del registro por IA", desc: "La IA puntúa el registro escrito del estudiante según los criterios del guion. La salida queda guardada por respuesta, con la rúbrica usada, y el paquete la compara con el puntaje que confirmó el docente.", selo: "teste", refs: ["jonsson"] },
       ],
       estudos: [
         { titulo: "Habilidades de comunicación con paciente simulado", desc: "Comparación pre y post, o entre grupos, con el puntaje del formulario y escalas aplicadas en la sala. La revisión sistemática sobre pacientes simulados incluyó 60 estudios y señala una brecha en resultados que lleguen al paciente.", refs: ["kaplonyi"] },
         { titulo: "Evolución entre rondas", desc: "Descripción del puntaje a lo largo de las rondas, separando las de reposición." },
       ],
       limites: [
-        "El segundo juez y la comparación IA × docente no cubren la anamnesis. La nota del registro no va a una tabla de pares del paquete.",
+        "El par IA × docente cubre solo el registro escrito corregido con la IA después de que existiera este registro por respuesta. El segundo juez no cubre la anamnesis, porque el guion y el registro se arman en la pantalla del docente.",
         "El puntaje del formulario depende del observador. El sistema no mide la concordancia entre observadores.",
         "Ninguno de estos recursos se ha usado aún con datos reales.",
       ],
@@ -313,7 +313,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
         { titulo: "Criterios que más separan a los grupos", desc: "Análisis por criterio, a partir de la nota por criterio exportada.", refs: ["jonsson"] },
       ],
       limites: [
-        "Si el docente edita la nota, la nota original de la IA no se conserva. Por eso, el Juicio simulado solo entra en la comparación IA × IA cuando el docente no editó.",
+        "La nota original de la IA se guarda ahora en cada corrección nueva, y el paquete la trae junto a la vigente. En correcciones hechas antes, si el docente editó, la nota original no existe.",
         "El segundo juez solo corre en sesiones del propio administrador del proyecto.",
         "La unidad es el grupo, y los análisis deben tratar la dependencia entre integrantes.",
         "Ninguno de estos recursos se ha usado aún con datos reales.",

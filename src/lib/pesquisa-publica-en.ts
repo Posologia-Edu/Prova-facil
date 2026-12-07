@@ -120,7 +120,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       ],
       analises: [
         { nome: "Rubric grading (IDCG and ISC)", desc: "An AI applies the rubric to the whole conversation and returns the indicators. The prompt and rubric version are recorded.", selo: "teste", refs: ["kane"] },
-        { nome: "Second judge and agreement report", desc: "A second model, from another provider and with no automatic switch to a fallback, applies the IDCG again. The report compares the two judges and the teacher with bias, Bland-Altman limits, ICC, weighted kappa and Spearman.", selo: "teste", refs: ["zheng", "bland", "shrout", "koo", "cohen68", "kottner"] },
+        { nome: "Second judge and agreement report", desc: "A second model, from another provider and with no automatic switch to a fallback, applies the IDCG and the final 0 to 10 grade again. The report compares the two judges and the teacher with bias, Bland-Altman limits, ICC, weighted kappa and Spearman.", selo: "teste", refs: ["zheng", "bland", "shrout", "koo", "cohen68", "kottner"] },
         { nome: "Utterance coding", desc: "The AI proposes one code per student utterance, from a codebook. The researcher reviews it and the system computes kappa between the AI and the human review. The initial codebook has 12 codes and is a starting point with no validation in the literature.", selo: "teste", refs: ["oconnor"] },
         { nome: "Synthetic student", desc: "An AI plays a student at four levels (excellent, average, weak and one with a planted safety error) and talks to the real patient. It shows whether the rubric separates the levels and catches the error. It lives in its own table and never enters real student data.", selo: "teste", refs: ["kane"] },
       ],
@@ -130,7 +130,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
         { titulo: "Profile of the student's questions", desc: "Frequency of open questions, safety inquiry and rapport, through coding with human review and kappa.", refs: ["oconnor"] },
       ],
       limites: [
-        "The second judge covers the IDCG. The final 0 to 10 grade has no second judge.",
+        "The second judge covers the IDCG and the final 0 to 10 grade, but only for sessions in rooms owned by the project administrator.",
         "The patient is an AI and may answer outside the script. That is why the provenance of each reply is recorded.",
         "The initial codebook has not been validated. The researcher must review it.",
         "The synthetic student checks the rubric; it does not replace real participants.",
@@ -160,14 +160,14 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       ],
       analises: [
         { nome: "Observer form score", desc: "A score per round, with submission date and makeup flag, ready for descriptive analysis or comparison across classes.", selo: "teste" },
-        { nome: "AI grading of the record", desc: "The AI scores the student's written record against the script criteria. The output is stored with the rubric used, so each grade can be audited.", selo: "teste", refs: ["jonsson"] },
+        { nome: "AI grading of the record", desc: "The AI scores the student's written record against the script criteria. The output is stored per response, with the rubric used, and the package compares it with the score the teacher confirmed.", selo: "teste", refs: ["jonsson"] },
       ],
       estudos: [
         { titulo: "Communication skills with a simulated patient", desc: "Pre and post comparison, or across classes, with the form score and scales applied in the room. The systematic review on simulated patients included 60 studies and points to a gap in outcomes that reach patients.", refs: ["kaplonyi"] },
         { titulo: "Progress across rounds", desc: "Description of the score over the rounds, separating makeup rounds." },
       ],
       limites: [
-        "The second judge and the AI × teacher comparison do not cover history-taking. The record's grade does not go into a pairs table in the package.",
+        "The AI × teacher pair only covers written records graded with AI after this per-response record existed. The second judge does not cover history-taking, because the script and the record are assembled on the teacher's screen.",
         "The form score depends on the observer. The system does not measure agreement between observers.",
         "None of these features has been used with real data yet.",
       ],
@@ -313,7 +313,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
         { titulo: "Criteria that best separate groups", desc: "Per-criterion analysis, based on the exported per-criterion grade.", refs: ["jonsson"] },
       ],
       limites: [
-        "If the teacher edits the grade, the AI's original grade is not preserved. For that reason, the mock trial only enters the AI × AI comparison when the teacher did not edit.",
+        "The AI's original grade is now stored with every new grading, and the package carries it next to the current one. For gradings made before that, if the teacher edited, the original grade does not exist.",
         "The second judge only runs in sessions owned by the project administrator.",
         "The unit is the group, and analyses must handle the dependence between members.",
         "None of these features has been used with real data yet.",

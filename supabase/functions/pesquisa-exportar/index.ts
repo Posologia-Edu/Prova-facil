@@ -265,16 +265,25 @@ serve(async (req) => {
         const porId = new Map(partes.map((p: any) => [p.id, p]));
         // deno-lint-ignore no-explicit-any
         const resp = await emBlocos(db, "simulation_responses", "participant_id", partes.map((p: any) => p.id));
-        const cols: Record<string, string> = { resposta_id: "Id", sala_id: "Sala", rodada_id: "Rodada", id_pesq: "Código do aluno", pontuacao: "Pontuação do formulário (0 a 10, calculada no servidor para observador)", enviada_em: "Envio", reposicao: "Rodada de reposição" };
+        const cols: Record<string, string> = { resposta_id: "Id", sala_id: "Sala", rodada_id: "Rodada", id_pesq: "Código do aluno", pontuacao: "Pontuação do formulário (0 a 10, calculada no servidor para observador)", enviada_em: "Envio", reposicao: "Rodada de reposição", registro_confirmado: "O docente confirmou a pontuação do registro escrito desta resposta (só há registro nas respostas do aluno que escreveu)", registro_origem: "ia (sugestão da IA, aceita ou ajustada) ou professor (pontuado à mão)" };
         if (incluirTexto) cols.conteudo = "Respostas (texto limpo)";
         const t = novaTabela(cols);
+        const idsRegistro: string[] = [];
         for (const r of resp) {
           // deno-lint-ignore no-explicit-any
           const p: any = porId.get(r.participant_id);
           if (!r.submitted_at || !p || !incluiAtividade("anamnese", quando(r), [norm(p.student_email)])) continue;
-          addLinha(t, { resposta_id: r.id, sala_id: p.room_id, rodada_id: r.round_id, id_pesq: await pseudo(p.student_email), pontuacao: r.score, enviada_em: r.submitted_at, reposicao: r.is_makeup, conteudo: incluirTexto ? texto(r.answers_json) : undefined });
+          const avReg = r.answers_json?._avaliacao_registro;
+          const idPesq = await pseudo(p.student_email);
+          // Registro escrito pontuado e confirmado: vira um par IA x docente (a nota da IA é preenchida adiante, a partir da saída registrada).
+          if (avReg?.confirmado && r.score != null) {
+            idsRegistro.push(r.id);
+            paresIa.push({ modulo: "anamnese", ref_id: r.id, id_pesq: idPesq, nota_ia: null, nota_humana: r.score, ajustada_pelo_docente: null, escala: "0-10" });
+          }
+          addLinha(t, { resposta_id: r.id, sala_id: p.room_id, rodada_id: r.round_id, id_pesq: idPesq, pontuacao: r.score, enviada_em: r.submitted_at, reposicao: r.is_makeup, registro_confirmado: !!avReg?.confirmado, registro_origem: avReg?.origem ?? "", conteudo: incluirTexto ? texto(r.answers_json) : undefined });
         }
         tabelas.anamnese_respostas = t;
+        refsIa.push({ modulo: "anamnese", ids: idsRegistro });
       }
     }
 
@@ -369,18 +378,29 @@ serve(async (req) => {
         const porGrupo = new Map<string, string[]>();
         for (const a of alunos) porGrupo.set(a.group_id, [...(porGrupo.get(a.group_id) || []), norm(a.student_email)]);
         const sessoesJuri = new Set<string>();
-        const cols: Record<string, string> = { avaliacao_id: "Id", sessao_id: "Sessão do júri", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel avaliado (acusação, defesa, júri)", tipo_avaliador: "Quem avaliou", nota: "Nota vigente (0 a 10)", criterios: "Nota por critério (JSON)", gerada_por_ia: "A nota nasceu de IA", editada_pelo_docente: "O docente editou" };
+        const cols: Record<string, string> = { avaliacao_id: "Id", sessao_id: "Sessão do júri", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel avaliado (acusação, defesa, júri)", tipo_avaliador: "Quem avaliou", nota: "Nota vigente (0 a 10)", criterios: "Nota por critério (JSON)", gerada_por_ia: "A nota nasceu de IA", editada_pelo_docente: "O docente editou", nota_original_ia: "Nota geral que a IA deu antes de qualquer edição do docente (0 a 10). Vazio nas correções feitas antes deste campo existir e nas notas que não nasceram de IA" };
         if (incluirTexto) cols.feedback = "Feedback (texto limpo)";
         const t = novaTabela(cols);
         // deno-lint-ignore no-explicit-any
         const avs = await emBlocos(db, "mock_trial_evaluations", "group_id", grupos.map((g: any) => g.id));
+        // Nota original da IA: vem da saída registrada (campo _nota), então sobrevive à edição do docente.
+        const sessoesAv = [...new Set<string>(avs.map((e: any) => e.session_id))];
+        const saidasJuri = sessoesAv.length ? await emBlocos(db, "ai_outputs", "ref_id", sessoesAv, "ref_id, module, output, created_at") : [];
+        const notaOriginalIa = (sessao: string, papel: string): number | null => {
+          const modulo = papel === "jury" ? "juri_painel" : "juri";
+          const o = saidasJuri.filter((x: any) => x.ref_id === sessao && x.module === modulo && x.output?._nota?.[papel] != null)
+            .sort((a: any, c: any) => String(c.created_at).localeCompare(String(a.created_at)))[0];
+          return o ? Number(o.output._nota[papel]) : null;
+        };
         for (const e of avs) {
           const membros = porGrupo.get(e.group_id) || [];
           if (!incluiAtividade("juri", e.created_at, membros)) continue;
           const codigos = (await Promise.all(membros.map(pseudo))).join("|");
-          if (e.ai_generated && !e.edited_by_teacher) juriOriginal.set(`${e.session_id}:${e.evaluated_role}`, Number(e.score));
+          const original = e.ai_generated ? notaOriginalIa(e.session_id, e.evaluated_role) : null;
+          if (original != null) juriOriginal.set(`${e.session_id}:${e.evaluated_role}`, original);
+          else if (e.ai_generated && !e.edited_by_teacher) juriOriginal.set(`${e.session_id}:${e.evaluated_role}`, Number(e.score));
           sessoesJuri.add(e.session_id);
-          addLinha(t, { avaliacao_id: e.id, sessao_id: e.session_id, grupo_pesq: codigos, papel: e.evaluated_role, tipo_avaliador: e.evaluator_type, nota: e.score, criterios: e.criteria_json, gerada_por_ia: e.ai_generated, editada_pelo_docente: e.edited_by_teacher, feedback: incluirTexto ? texto(e.feedback) : undefined });
+          addLinha(t, { avaliacao_id: e.id, sessao_id: e.session_id, grupo_pesq: codigos, papel: e.evaluated_role, tipo_avaliador: e.evaluator_type, nota: e.score, criterios: e.criteria_json, gerada_por_ia: e.ai_generated, editada_pelo_docente: e.edited_by_teacher, nota_original_ia: original, feedback: incluirTexto ? texto(e.feedback) : undefined });
         }
         tabelas.juri_avaliacoes = t;
         refsIa.push({ modulo: "juri", ids: [...sessoesJuri] });
@@ -394,6 +414,12 @@ serve(async (req) => {
     for (const p of paresIa) {
       // deno-lint-ignore no-explicit-any
       const maisRecente = (filtro: (x: any) => boolean) => outs.filter(filtro).sort((a: any, c: any) => String(c.created_at).localeCompare(String(a.created_at)))[0];
+      if (p.modulo === "anamnese" && p.nota_ia == null) {
+        // Nota que a IA sugeriu para o registro (campo _nota da saída registrada por resposta). Respostas corrigidas antes disso ficam sem par.
+        const o = maisRecente((x) => x.ref_id === p.ref_id && x.module === "anamnese" && x.output?._nota != null);
+        p.nota_ia = o ? Number(o.output._nota) : null;
+        p.ajustada_pelo_docente = p.nota_ia != null ? Number(p.nota_ia) !== Number(p.nota_humana) : null;
+      }
       if (p.modulo === "doc" && p.nota_ia == null) {
         const o = maisRecente((x) => x.ref_id === p.ref_id && x.module === "doc_v2");
         p.nota_ia = o ? notaIaDeSaida(o.output, o.rubric) : null;
@@ -403,7 +429,7 @@ serve(async (req) => {
       p.provedor = o?.provider ?? ""; p.modelo = o?.model ?? ""; p.rubrica_versao = o?.rubric_version ?? "";
     }
     const tPares = novaTabela({
-      modulo: "vp, soap, recon ou doc", ref_id: "Id do registro avaliado", id_pesq: "Código do aluno ou da dupla", nota_ia: "Nota que a IA deu (0 a 10)", nota_humana: "Nota final do docente (0 a 10)",
+      modulo: "vp, anamnese, soap, recon ou doc", ref_id: "Id do registro avaliado", id_pesq: "Código do aluno ou da dupla", nota_ia: "Nota que a IA deu (0 a 10)", nota_humana: "Nota final do docente (0 a 10)",
       ajustada_pelo_docente: "A nota final difere da nota da IA", escala: "Escala das notas", provedor: "Provedor de IA (anthropic ou google)", modelo: "Modelo de IA", rubrica_versao: "Versão da rubrica",
     });
     for (const p of paresIa) addLinha(tPares, p);
@@ -413,7 +439,7 @@ serve(async (req) => {
     // deno-lint-ignore no-explicit-any
     const dimsIdcg = (o: any) => { const v = ["idcg_empathy", "idcg_active_listening", "idcg_reasoning", "idcg_conduct", "idcg_safety"].map((k) => Number(o?.[k])).filter((n) => !Number.isNaN(n)); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 100) / 100 : null; };
     const tIa2 = novaTabela({
-      modulo: "vp (IDCG, escala 1 a 5), soap, recon, doc, juri ou juri_painel (0 a 10)", ref_id: "Id do registro avaliado", papel: "Papel avaliado (só no júri)",
+      modulo: "vp (IDCG, escala 1 a 5), vp_nota (nota final do Paciente Virtual, 0 a 10), anamnese, soap, recon, doc, juri ou juri_painel (0 a 10)", ref_id: "Id do registro avaliado", papel: "Papel avaliado (só no júri)",
       nota_ia1: "Nota da correção original da IA", provedor1: "Provedor da correção original", modelo1: "Modelo da correção original",
       nota_ia2: "Nota do segundo juiz", provedor2: "Provedor do segundo juiz", modelo2: "Modelo do segundo juiz", escala: "Escala das notas",
     });
@@ -422,11 +448,18 @@ serve(async (req) => {
     for (const j of outs.filter((x: any) => String(x.module).endsWith("_juiz2"))) {
       const base = String(j.module).replace(/_juiz2$/, "");
       // deno-lint-ignore no-explicit-any
-      const orig = maisRec(outs.filter((x: any) => x.ref_id === j.ref_id && x.module === (base === "vp" ? "vp" : base) && !String(x.module).endsWith("_juiz2") && (base !== "vp" || x.function_name === "vp-ai-idcg")));
+      const orig = maisRec(outs.filter((x: any) => x.ref_id === j.ref_id && x.module === (base === "vp" || base === "vp_nota" ? "vp" : base) && !String(x.module).endsWith("_juiz2") && (base !== "vp" && base !== "vp_nota" || x.function_name === (base === "vp" ? "vp-ai-idcg" : "grade-virtual-patient"))));
       const linhasNotas: { papel: string; n1: number | null; n2: number | null; escala: string }[] = [];
       if (base === "juri" || base === "juri_painel") {
         const papeis = base === "juri" ? ["prosecution", "defense"] : ["jury"];
         for (const papel of papeis) linhasNotas.push({ papel, n1: juriOriginal.get(`${j.ref_id}:${papel}`) ?? null, n2: j.output?._nota?.[papel === "jury" ? "jury" : papel] ?? null, escala: "0-10" });
+      } else if (base === "anamnese") {
+        const par: any = paresIa.find((p: any) => p.modulo === "anamnese" && p.ref_id === j.ref_id);
+        linhasNotas.push({ papel: "", n1: par?.nota_ia ?? null, n2: j.output?._nota ?? null, escala: "0-10" });
+      } else if (base === "vp_nota") {
+        // Nota final (0 a 10) do Paciente Virtual: a original da IA vem do par IA x docente da sessão.
+        const par: any = paresIa.find((p: any) => p.modulo === "vp" && p.ref_id === j.ref_id);
+        linhasNotas.push({ papel: "", n1: par?.nota_ia ?? null, n2: j.output?._nota ?? null, escala: "0-10 (nota final)" });
       } else if (base === "vp") {
         linhasNotas.push({ papel: "", n1: orig ? (orig.output?._nota ?? dimsIdcg(orig.output)) : null, n2: j.output?._nota ?? null, escala: "1-5 (IDCG)" });
       } else {

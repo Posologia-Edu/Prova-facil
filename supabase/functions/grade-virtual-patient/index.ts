@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { GEMINI_MODELS, callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
+import { lerJuiz2, podeSegundoJuiz } from "../_shared/research-juiz2.ts";
 import { adminClient, getUserId, forbidden } from "../_shared/auth-guard.ts";
 import { loadVpCase } from "../_shared/vp-cases.ts";
 import { getProfessionalLens, penalidadesDoCaso, penaltyTableText, safetyErrorTailText, type PenalidadeCritica } from "../_shared/vp-rubrics.ts";
@@ -183,11 +184,13 @@ async function auditarSeguranca(
   fichaText: string,
   gabaritoText: string,
   penalidades: PenalidadeCritica[],
+  rota?: "anthropic" | "google",
 ): Promise<Array<{ registro: string; descricao: string; penalidade: number }> | null> {
   try {
     const { response } = await callAiWithFallback({
       model,
       temperature: 0.1,
+      ...(rota ? { route: rota, noFallback: true } : {}),
       messages: [
         { role: "system", content: buildSafetySystem(penalidades) },
         {
@@ -243,10 +246,19 @@ serve(async (req) => {
   }
 
   try {
-    const { session_id, class_virtual_patient_id, grading_model: gradingModelParam } = await req.json();
+    const corpo = await req.json();
+    const { session_id, grading_model: gradingModelParam } = corpo;
+    let class_virtual_patient_id = corpo.class_virtual_patient_id;
+    // Segundo juiz (pesquisa): corrige de novo com o OUTRO provedor, só para medir o acordo entre IAs. Não grava nota nenhuma.
+    const juiz2 = lerJuiz2(corpo.juiz2);
     // Experimento de calibração: o chamador pode pedir o modelo "flash" ou "pro". Sem o parâmetro, vale o pro.
     const gradingModel = gradingModelParam === "flash" ? GEMINI_MODELS.flash : GRADING_MODEL;
 
+    if (juiz2 && session_id && !class_virtual_patient_id) {
+      const { data: s0 } = await createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!)
+        .from("virtual_patient_sessions").select("class_virtual_patient_id").eq("id", session_id).maybeSingle();
+      class_virtual_patient_id = s0?.class_virtual_patient_id;
+    }
     if (!session_id || !class_virtual_patient_id) {
       return new Response(JSON.stringify({ error: "Missing session_id or class_virtual_patient_id" }), {
         status: 400,
@@ -262,6 +274,11 @@ serve(async (req) => {
     // AuthZ: signed-in caller, or an anonymous participant that references a real
     // session belonging to the given virtual patient assignment.
     const userId = await getUserId(req);
+    if (juiz2) {
+      if (!userId) return forbidden(corsHeaders);
+      const v = await podeSegundoJuiz(adminClient(), userId, corpo.project_id, "vp", String(session_id));
+      if (!v.ok) return forbidden(corsHeaders, "Segundo juiz não permitido: " + v.motivo);
+    }
     if (!userId) {
       const { data: sess } = await adminClient()
         .from("virtual_patient_sessions")
@@ -289,7 +306,7 @@ serve(async (req) => {
       .select("adjusted_at")
       .eq("session_id", session_id)
       .maybeSingle();
-    if ((adjustedRow as any)?.adjusted_at) {
+    if (!juiz2 && (adjustedRow as any)?.adjusted_at) {
       return new Response(JSON.stringify({ skipped: true, reason: "adjusted_by_teacher" }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -506,7 +523,7 @@ Avalie agora seguindo rigorosamente as regras do system prompt.`;
     // Correção com resposta estruturada, temperatura baixa e nova tentativa em caso de
     // falha ou resposta malformada (antes, um JSON inválido virava erro 500 sem retry).
     // A auditoria de segurança não depende da correção principal: roda em paralelo para não somar tempo.
-    const segurancaPromise = auditarSeguranca(gradingModel, transcript, fichaEnabled ? fichaText : "", gabaritoText, penalidades);
+    const segurancaPromise = auditarSeguranca(gradingModel, transcript, fichaEnabled ? fichaText : "", gabaritoText, penalidades, juiz2 ?? undefined);
 
     let gradeResult: any = null;
     let aiMeta: AiMeta = {};
@@ -516,6 +533,7 @@ Avalie agora seguindo rigorosamente as regras do system prompt.`;
       const { response, ...metaChamada } = await callAiWithFallback({
         model: gradingModel,
         temperature: 0.2,
+        ...(juiz2 ? { route: juiz2, noFallback: true } : {}),
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userContent },
@@ -641,6 +659,19 @@ Avalie agora seguindo rigorosamente as regras do system prompt.`;
       ignorou_alergia_penalidade: round2(Math.abs(num(rawBp.ignorou_alergia_penalidade))),
     };
     const notaFinal = round2(clamp(base.total + bonus - penalty, 0, 10));
+
+    // Segundo juiz: só registra a nota do outro provedor na proveniência. Nada é gravado em virtual_patient_grades.
+    if (juiz2) {
+      await logAiOutput({
+        module: "vp_nota_juiz2", functionName: "grade-virtual-patient", refTable: "virtual_patient_sessions", refId: String(session_id), actorUserId: userId,
+        meta: aiMeta, systemPrompt: systemPrompt, input: userContent,
+        rubricVersion: (fichaEnabled ? RUBRIC_VERSION_FICHA : RUBRIC_VERSION) + (maiEnabled ? "" : "+sem-mai") + (gabarito ? "+gabarito" : ""),
+        output: { ...gradeResult, _nota: notaFinal },
+      });
+      return new Response(JSON.stringify({ ok: true, juiz2: true, nota: notaFinal, provider: aiMeta.provider, model: aiMeta.model }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
     // Upsert grade (overwrite if re-graded)
     const { data: existing } = await supabase

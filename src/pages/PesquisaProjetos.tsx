@@ -532,6 +532,7 @@ const FUNCAO_JUIZ2: Record<string, { fn: string; campo: "response_id" | "session
   recon: { fn: "grade-recon-v2", campo: "response_id", rotulo: "Reconciliação" },
   doc: { fn: "grade-doc-v2", campo: "response_id", rotulo: "Documentação" },
   vp: { fn: "vp-ai-idcg", campo: "sessionIds", rotulo: "Paciente Virtual (IDCG, escala 1 a 5)" },
+  vp_nota: { fn: "grade-virtual-patient", campo: "session_id", rotulo: "Paciente Virtual (nota final, 0 a 10)" },
   juri: { fn: "grade-mock-trial-jury", campo: "session_id", rotulo: "Júri (acusação e defesa)" },
   juri_painel: { fn: "grade-mock-trial-jury-panel", campo: "session_id", rotulo: "Júri técnico" },
 };
@@ -571,15 +572,17 @@ function ConcordanciaCard({ projectId }: { projectId: string }) {
       const k = `${p.modulo}${p.papel ? ` (${p.papel})` : ""} · ${p.provedor1 || "?"} x ${p.provedor2}`;
       m.set(k, [...(m.get(k) || []), { a, b }]);
     }
-    return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({ k, c: concordancia(v, k.startsWith("vp") ? 5 : 10) }));
+    return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({ k, c: concordancia(v, /^vp ·/.test(k) ? 5 : 10) }));
   })();
 
   // Registros do módulo que ainda não passaram pelo segundo juiz
   const candidatos = (): string[] => {
-    const feitos = new Set(ia2.map((p) => String(p.ref_id)));
+    // Só conta como feito o registro que já passou pelo segundo juiz DESTE módulo (o IDCG e a nota final do Paciente Virtual são separados).
+    const feitos = new Set(ia2.filter((p) => String(p.modulo) === modulo).map((p) => String(p.ref_id)));
     if (modulo === "juri" || modulo === "juri_painel") {
       return [...new Set(linhasComoObjetos(dados?.tabelas.juri_avaliacoes).filter((j) => (modulo === "juri_painel" ? j.papel === "jury" : j.papel !== "jury")).map((j) => String(j.sessao_id)))].filter((id) => !feitos.has(id));
     }
+    if (modulo === "vp_nota") return humano.filter((p) => p.modulo === "vp").map((p) => String(p.ref_id)).filter((id) => !feitos.has(id));
     if (modulo === "vp") return linhasComoObjetos(dados?.tabelas.vp_sessoes).map((s) => String(s.sessao_id)).filter((id) => !feitos.has(id));
     return humano.filter((p) => p.modulo === modulo && num(p.nota_ia) >= 0).map((p) => String(p.ref_id)).filter((id) => !feitos.has(id));
   };

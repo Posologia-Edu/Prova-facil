@@ -47,6 +47,7 @@ export function RegistroScoring({ roomId, response, anamneseFields, caseItem, se
       const { data, error } = await supabase.functions.invoke("grade-anamnesis-record", {
         body: {
           room_id: roomId,
+          response_id: response.id,
           roteiro_texto: roteiroTexto,
           registro_texto: registroTexto,
           criterios: REGISTRO_CRITERIOS.map((c) => ({ id: c.id, criterio: c.label, peso: c.max_score, ancoras: c.description, allow_na: !!c.allow_na })),

@@ -3,7 +3,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
-import { getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
+import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -33,8 +33,17 @@ serve(async (req) => {
     const userId = await getUserId(req);
     if (!userId) return unauthorized(corsHeaders);
 
-    const { room_id, roteiro_texto, registro_texto, criterios } = await req.json();
+    const { room_id, roteiro_texto, registro_texto, criterios, response_id: responseIdBruto } = await req.json();
     if (!room_id || !(await ownsRoom("simulation_rooms", room_id, userId))) return forbidden(corsHeaders);
+    // Para a pesquisa, a saída da IA é registrada por RESPOSTA do aluno (e não só pela sala), para parear com a nota confirmada do professor.
+    // Só vale se a resposta pertence mesmo a esta sala; do contrário o registro volta a ser por sala.
+    let responseId: string | null = null;
+    if (typeof responseIdBruto === "string" && responseIdBruto) {
+      const db = adminClient();
+      const { data: r0 } = await db.from("simulation_responses").select("participant_id").eq("id", responseIdBruto).maybeSingle();
+      const { data: p0 } = r0 ? await db.from("simulation_participants").select("room_id").eq("id", r0.participant_id).maybeSingle() : { data: null };
+      if (p0?.room_id === room_id) responseId = responseIdBruto;
+    }
     if (!registro_texto || !Array.isArray(criterios) || criterios.length === 0) return json({ error: "Dados incompletos" }, 400);
 
     const userMsg = `[ROTEIRO DO PACIENTE]
@@ -94,9 +103,25 @@ Pontue agora e retorne o JSON.`;
       if (nota !== null && Number.isNaN(nota)) continue;
       out[id] = { nota, justificativa: String(v?.justificativa || "").slice(0, 400) };
     }
+    // Nota geral (0 a 10) que a IA sugeriu, com a mesma conta do formulário: cada critério vale nota/4 do seu peso, e critério "não se aplica"
+    // sai do cálculo proporcionalmente. Sem nota de algum critério obrigatório, fica sem nota geral e o par não entra no pacote.
+    const notaIa = (() => {
+      let ganho = 0, maxAll = 0, maxAplicavel = 0;
+      for (const c of criterios as any[]) {
+        const peso = Number(c.peso) || 0;
+        maxAll += peso;
+        const r = out[String(c.id)];
+        if (!r) return null;
+        if (r.nota === null) continue;
+        maxAplicavel += peso;
+        ganho += (r.nota / 4) * peso;
+      }
+      if (maxAplicavel === 0) return 0;
+      return Math.round((maxAplicavel === maxAll ? ganho : (ganho / maxAplicavel) * maxAll) * 100) / 100;
+    })();
     await logAiOutput({
-      module: "anamnese", functionName: "grade-anamnesis-record", refTable: "simulation_rooms", refId: String(room_id), actorUserId: userId,
-      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "anamnese_registro", rubric: criterios, output: parsed,
+      module: "anamnese", functionName: "grade-anamnesis-record", refTable: responseId ? "simulation_responses" : "simulation_rooms", refId: responseId ?? String(room_id), actorUserId: userId,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "anamnese_registro", rubric: criterios, output: { ...parsed, _nota: notaIa },
     });
     return json({ criterios: out, comentario: String(parsed?.comentario || "").slice(0, 800) });
   } catch (e) {
