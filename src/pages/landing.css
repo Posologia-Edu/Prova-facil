@@ -108,6 +108,8 @@
 .pf-resources { border-top: 1px solid var(--line); padding: 36px 0 60px; }
 .pf-home main .pf-resources h2 { font-size: 32px; max-width: none; }
 .pf-resources > div { display: grid; grid-template-columns: repeat(4,1fr); gap: 24px; margin-top: 26px; }
+.pf-research > div { grid-template-columns: repeat(3,1fr); margin-bottom: 22px; }
+.pf-research .pf-lede { margin-top: 10px; max-width: 62ch; }
 .pf-cta { position: relative; isolation: isolate; overflow: hidden; background: #111617; color: #fbf4e7; padding-block: clamp(54px,6vw,95px); }
 .pf-cta > .pf-wrap { position: relative; }
 .pf-cta :is(h2,p,.pf-actions) { position: relative; width: min(56%, 690px); }

@@ -2,7 +2,17 @@ import { useState, useEffect } from "react";
 import { HelpCircle, ChevronDown, ChevronUp, Lightbulb, X, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Link } from "react-router-dom";
+import { FlaskConical } from "lucide-react";
 import { helpGuides } from "@/lib/help-guides";
+import { useLanguage } from "@/i18n/LanguageContext";
+import { conteudoPesquisa } from "@/lib/pesquisa-publica-content";
+
+// Módulos que têm página própria de pesquisa educacional. O link aparece só nas telas do docente, nunca na sala do aluno.
+const PAGINA_PESQUISA: Record<string, string> = {
+  virtual_patients: "paciente-virtual", anamnese: "anamnese", soap: "soap", reconciliacao: "reconciliacao",
+  documentacao: "documentacao", mock_trial: "juri", exams: "provas",
+};
 
 interface ModuleHelpGuideProps {
   moduleKey: string;
@@ -12,6 +22,8 @@ const STORAGE_PREFIX = "help_dismissed_";
 
 const ModuleHelpGuide = ({ moduleKey }: ModuleHelpGuideProps) => {
   const guide = helpGuides[moduleKey];
+  const { language } = useLanguage();
+  const paginaPesquisa = PAGINA_PESQUISA[moduleKey];
   const [dismissed, setDismissed] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [manualReopen, setManualReopen] = useState(false);
@@ -99,7 +111,13 @@ const ModuleHelpGuide = ({ moduleKey }: ModuleHelpGuideProps) => {
                 </div>
               ))}
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t">
+                {paginaPesquisa && (
+                  <Link to={`/pesquisa-educacional/${paginaPesquisa}`} target="_blank" rel="noopener noreferrer" className="mr-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary">
+                    <FlaskConical className="h-3.5 w-3.5" />
+                    {conteudoPesquisa(language).ui.consultaLink}
+                  </Link>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"

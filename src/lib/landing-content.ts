@@ -4,7 +4,7 @@ import type { Language } from "@/i18n/LanguageContext";
 // A IA aparece sempre como sugestão que o professor revisa e confirma. Os cartões do hero usam conteúdo de exemplo.
 
 export type LandingContent = {
-  nav: { platform: string; areas: string; how: string; plans: string; features: string; docs: string; student: string; menu: string };
+  nav: { platform: string; areas: string; how: string; plans: string; features: string; docs: string; research: string; student: string; menu: string };
   demo: { instruction: string; observed: string; allFeatures: string; resources: string; skip: string };
   hero: { photoAlt: string; caption: string; eyebrow: string; primary: string; secondary: string };
   cards: {
@@ -26,12 +26,13 @@ export type LandingContent = {
     stats: { value: string; label: string }[];
     items: { title: string; desc: string }[];
   };
+  research: { eyebrow: string; heading: string; sub: string; items: { title: string; desc: string }[]; link: string };
   cta: { heading: string; sub: string; primary: string; secondary: string };
   footer: string;
 };
 
 const pt: LandingContent = {
-  nav: { platform: "Plataforma", areas: "Áreas", how: "Como funciona", plans: "Planos", features: "Funcionalidades", docs: "Documentação", student: "Sou aluno", menu: "Menu" },
+  nav: { platform: "Plataforma", areas: "Áreas", how: "Como funciona", plans: "Planos", features: "Funcionalidades", docs: "Documentação", research: "Pesquisa", student: "Sou aluno", menu: "Menu" },
   demo: {
     instruction: "Marque os critérios que observou durante o atendimento.", observed: "Critérios observados",
     allFeatures: "Ver funcionalidades", resources: "Recursos para a sua instituição", skip: "Pular para o conteúdo",
@@ -107,12 +108,22 @@ const pt: LandingContent = {
       { title: "Marketplace", desc: "Compartilhe e descubra provas criadas por outros professores." },
     ],
   },
+  research: {
+    eyebrow: "Pesquisa educacional", heading: "Use as simulações e avaliações como instrumento de pesquisa",
+    sub: "Consentimento por projeto, pseudônimo, proveniência da IA e exportação pronta para análise. Veja o método, o que cada módulo coleta e o que ainda está em validação.",
+    items: [
+      { title: "Ética no centro", desc: "Consentimento por projeto e por versão do termo, e só depois da aprovação do comitê de ética." },
+      { title: "Análise rastreável", desc: "Correção por rubrica, segundo juiz e concordância com o docente, com a proveniência de cada saída da IA." },
+      { title: "Dados prontos", desc: "Pacote com tabelas, dicionário, script em R e rascunho da seção de Métodos." },
+    ],
+    link: "Conhecer o método",
+  },
   cta: { heading: "Como você vai avaliar sua próxima turma?", sub: "Crie sua conta e comece por um modelo pronto da sua área.", primary: "Criar minha conta", secondary: "Ver planos" },
   footer: "Plataforma de avaliação para as ciências da saúde: provas, OSCE, pacientes virtuais e simulações clínicas.",
 };
 
 const en: LandingContent = {
-  nav: { platform: "Platform", areas: "Fields", how: "How it works", plans: "Plans", features: "Features", docs: "Docs", student: "I'm a student", menu: "Menu" },
+  nav: { platform: "Platform", areas: "Fields", how: "How it works", plans: "Plans", features: "Features", docs: "Docs", research: "Research", student: "I'm a student", menu: "Menu" },
   demo: {
     instruction: "Check the criteria you observed during the consultation.", observed: "Criteria observed",
     allFeatures: "Explore features", resources: "Resources for your institution", skip: "Skip to content",
@@ -188,12 +199,22 @@ const en: LandingContent = {
       { title: "Marketplace", desc: "Share and discover exams created by other teachers." },
     ],
   },
+  research: {
+    eyebrow: "Educational research", heading: "Use simulations and assessments as a research instrument",
+    sub: "Consent per project, pseudonyms, AI provenance and an export ready for analysis. See the method, what each module collects and what is still being validated.",
+    items: [
+      { title: "Ethics at the center", desc: "Consent per project and per version of the consent form, and only after ethics committee approval." },
+      { title: "Traceable analysis", desc: "Rubric grading, a second judge and agreement with the teacher, with the provenance of every AI output." },
+      { title: "Data ready to use", desc: "A package with tables, a dictionary, an R script and a draft of the Methods section." },
+    ],
+    link: "Learn about the method",
+  },
   cta: { heading: "How will you assess your next class?", sub: "Create your account and start from a ready template for your field.", primary: "Create my account", secondary: "See plans" },
   footer: "Assessment platform for the health sciences: exams, OSCE, virtual patients and clinical simulations.",
 };
 
 const es: LandingContent = {
-  nav: { platform: "Plataforma", areas: "Áreas", how: "Cómo funciona", plans: "Planes", features: "Funcionalidades", docs: "Documentación", student: "Soy alumno", menu: "Menú" },
+  nav: { platform: "Plataforma", areas: "Áreas", how: "Cómo funciona", plans: "Planes", features: "Funcionalidades", docs: "Documentación", research: "Investigación", student: "Soy alumno", menu: "Menú" },
   demo: {
     instruction: "Marque los criterios que observó durante la consulta.", observed: "Criterios observados",
     allFeatures: "Ver funcionalidades", resources: "Recursos para su institución", skip: "Ir al contenido",
@@ -268,6 +289,16 @@ const es: LandingContent = {
       { title: "Integración con LMS", desc: "Lleve las notas al entorno virtual que su institución ya usa." },
       { title: "Marketplace", desc: "Comparta y descubra exámenes creados por otros profesores." },
     ],
+  },
+  research: {
+    eyebrow: "Investigación educativa", heading: "Use las simulaciones y evaluaciones como instrumento de investigación",
+    sub: "Consentimiento por proyecto, seudónimo, procedencia de la IA y exportación lista para el análisis. Vea el método, qué recoge cada módulo y qué sigue en validación.",
+    items: [
+      { title: "La ética en el centro", desc: "Consentimiento por proyecto y por versión del texto, y solo después de la aprobación del comité de ética." },
+      { title: "Análisis trazable", desc: "Corrección por rúbrica, segundo juez y concordancia con el docente, con la procedencia de cada salida de la IA." },
+      { title: "Datos listos", desc: "Paquete con tablas, diccionario, script en R y borrador de la sección de Métodos." },
+    ],
+    link: "Conocer el método",
   },
   cta: { heading: "¿Cómo evaluará a su próximo grupo?", sub: "Cree su cuenta y empiece por un modelo listo de su área.", primary: "Crear mi cuenta", secondary: "Ver planes" },
   footer: "Plataforma de evaluación para las ciencias de la salud: exámenes, OSCE, pacientes virtuales y simulaciones clínicas.",

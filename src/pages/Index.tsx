@@ -145,6 +145,13 @@ export default function Index() {
           </Tabs>
         </section>
 
+        <section id="pesquisa" className="pf-resources pf-research pf-wrap" data-reel-label={c.research.eyebrow}>
+          <p className="pf-kicker"><span className="pf-rule" />{c.research.eyebrow}</p>
+          <h2>{c.research.heading}</h2>
+          <p className="pf-lede">{c.research.sub}</p>
+          <div>{c.research.items.map(it => <div key={it.title}><h3>{it.title}</h3><p>{it.desc}</p></div>)}</div>
+          <Link className="pf-text-link" to="/pesquisa-educacional">{c.research.link}<ArrowUpRight size={17} /></Link>
+        </section>
         <section className="pf-resources pf-wrap" data-reel-label={c.demo.resources}>
           <h2>{c.demo.resources}</h2>
           <div>{c.trust.items.map(it => <div key={it.title}><h3>{it.title}</h3><p>{it.desc}</p></div>)}</div>

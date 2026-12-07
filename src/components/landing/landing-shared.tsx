@@ -133,6 +133,7 @@ export function LandingNav({ home = false }: { home?: boolean }) {
   ];
   const pages = [
     { to: "/funcionalidades", label: n.features },
+    { to: "/pesquisa-educacional", label: n.research },
     { to: "/planos", label: n.plans },
     { to: "/documentacao", label: n.docs },
   ];
@@ -147,7 +148,7 @@ export function LandingNav({ home = false }: { home?: boolean }) {
           {anchors.map((l) => (
             <a key={l.href} href={l.href} className="rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground">{l.label}</a>
           ))}
-          {pages.filter(l => !home || l.to === "/planos").map((l) => (
+          {pages.filter(l => !home || l.to === "/planos" || l.to === "/pesquisa-educacional").map((l) => (
             <Link key={l.to} to={l.to} className="rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground">{l.label}</Link>
           ))}
         </div>

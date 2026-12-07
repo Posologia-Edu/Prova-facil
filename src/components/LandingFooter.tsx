@@ -15,7 +15,7 @@ export function LandingFooter({ description }: { description?: string }) {
   const l = labels[language];
   const groups = [
     { title: l.product, links: [[t("auth_create_account"), "/auth?tab=signup"], [t("landing_enter"), "/auth"], [c.nav.plans, "/planos"], [c.nav.features, "/funcionalidades"]] },
-    { title: l.resources, links: [[c.nav.docs, "/documentacao"], [l.contact, "/contato-publico"], [c.nav.student, "/student/auth"]] },
+    { title: l.resources, links: [[c.nav.docs, "/documentacao"], [c.nav.research, "/pesquisa-educacional"],[l.contact, "/contato-publico"], [c.nav.student, "/student/auth"]] },
     { title: l.legal, links: [[l.terms, "/termos"], [l.privacy, "/privacidade"], [l.cookies, "/cookies"]] },
   ];
   return (
