@@ -303,12 +303,14 @@ export function MinhaParticipacaoDialog({ chamar, open, onOpenChange, projetos, 
  * Fica ao lado da página do aluno: lê o PIN e o e-mail que a página guarda na sessão do navegador ao entrar, e só
  * aparece se a turma tem projeto ativo com este módulo. Não altera nada da página.
  */
-export function PesquisaConsentGate({ modulo, pinKey, emailKey, pinParam }: {
+export function PesquisaConsentGate({ modulo, pinKey, emailKey, pinParam, sessionParam }: {
   modulo: CredencialPesquisa["modulo"];
   pinKey?: string;
   emailKey: string;
   /** Júri: o PIN vem do endereço (parâmetro da rota) e não da sessão. */
   pinParam?: string;
+  /** Prova: o id da sessão vem do endereço (a última parte do caminho) e não há PIN. */
+  sessionParam?: boolean;
 }) {
   const [cred, setCred] = useState<CredencialPesquisa | null>(null);
   const [projetos, setProjetos] = useState<ProjetoConsent[]>([]);
@@ -319,6 +321,11 @@ export function PesquisaConsentGate({ modulo, pinKey, emailKey, pinParam }: {
     const ler = () => {
       try {
         const email = (sessionStorage.getItem(emailKey) || "").trim().toLowerCase();
+        if (sessionParam) {
+          const sessionId = decodeURIComponent(window.location.pathname.split("/").filter(Boolean).pop() || "");
+          setCred((cur) => (email && sessionId ? (cur && cur.email === email && cur.sessionId === sessionId ? cur : { modulo, pin: "", email, sessionId }) : null));
+          return;
+        }
         const pin = pinParam
           ? decodeURIComponent(window.location.pathname.split("/").filter(Boolean).pop() || "")
           : (sessionStorage.getItem(pinKey || "") || "").trim();
@@ -328,7 +335,7 @@ export function PesquisaConsentGate({ modulo, pinKey, emailKey, pinParam }: {
     ler();
     const t = setInterval(ler, 2000);
     return () => clearInterval(t);
-  }, [modulo, pinKey, emailKey, pinParam]);
+  }, [modulo, pinKey, emailKey, pinParam, sessionParam]);
 
   const chamar = useCallback<ChamarPesquisa>((body) => (cred ? pesquisaAlunoCred(cred, body) : Promise.reject(new Error("sem_credencial"))), [cred]);
 

@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { registrarEvento } from "../_shared/pesquisa-evento.ts";
 import {
   norm,
   getAlternatives,
@@ -439,8 +440,10 @@ Deno.serve(async (req) => {
         return json({ error: "Tempo esgotado. Sua prova foi enviada automaticamente.", status: "finished" }, 400);
       }
 
-      const { data: exam } = await supabase.from("exams").select("title, proctoring_config").eq("id", pub.exam_id).single();
+      const { data: exam } = await supabase.from("exams").select("title, proctoring_config, class_id").eq("id", pub.exam_id).single();
       const proctoringConfig = (exam as any)?.proctoring_config || {};
+      // Pesquisa: evento de entrada, só se o aluno for elegível em algum projeto. Nunca derruba a prova.
+      await registrarEvento(supabase, { modulo: "prova", classId: (exam as any)?.class_id, email: normalizedEmail, evento: "entrar", refType: "exam_session", refId: String(sessionId) });
 
       const { data: examQuestions } = await supabase
         .from("exam_questions")
@@ -660,6 +663,12 @@ Deno.serve(async (req) => {
       }
 
       if (result.hasSubjective) triggerAiGrading(sessionId);
+
+      // Pesquisa: evento de envio (só se elegível). Nunca derruba a prova.
+      try {
+        const { data: exEnvio } = await supabase.from("exams").select("class_id").eq("id", pub.exam_id).maybeSingle();
+        await registrarEvento(supabase, { modulo: "prova", classId: (exEnvio as any)?.class_id, email: normalizedEmail, evento: "enviar", refType: "exam_session", refId: String(sessionId), meta: { expirou: expired } });
+      } catch { /* a pesquisa nunca atrapalha a prova */ }
 
       return json({ success: true, expired, totalScore: result.totalScore, maxScore: result.maxScore });
     }

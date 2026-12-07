@@ -50,7 +50,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
     etica: [
       "La recolección con estudiantes exige la aprobación de un Comité de Ética en Investigación (CEP en Brasil) y el consentimiento de cada participante (Resoluciones CNS 466/2012 y 510/2016).",
       "Los datos personales siguen la LGPD brasileña. En la exportación el correo se cambia por un seudónimo, y el texto libre solo sale si el investigador lo pide.",
-      "OSCE y Exámenes aún no piden el consentimiento de investigación.",
+      "El OSCE aún no pide el consentimiento de investigación.",
     ],
     refs: ["cns466", "cns510", "lgpd", "fair"],
   },
@@ -92,7 +92,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
       limites: [
         "Ningún recurso se ha usado aún con datos reales. Todos están activos, pero en prueba.",
         "La traducción de los anclajes de la SUS es del equipo del sistema, y el artículo fuente llama a esa versión prefinal.",
-        "OSCE y Exámenes aún no piden el consentimiento de investigación.",
+        "El OSCE aún no pide el consentimiento de investigación.",
         "La limpieza automática de nombres en el texto libre puede dejar pasar nombres poco comunes.",
       ],
       refs: ["cns466", "cns510", "lgpd", "fair", "brooke", "bangor", "lourenco", "bland", "shrout", "koo", "cohen68", "kottner"],
@@ -325,13 +325,15 @@ export const PESQUISA_ES: ConteudoPesquisa = {
       resumo: "Confianza por ítem en las preguntas objetivas y calibración del grupo.",
       intro: "Cuando el docente activa la opción en el examen, el estudiante marca, en cada pregunta objetiva, cuán seguro está. La confianza frente al acierto muestra si el grupo está bien calibrado.",
       aluno: [
+        "Antes de que se abra el examen, ve el consentimiento del proyecto, si el grupo está en un estudio. El tiempo del examen solo empieza después, y rechazar no impide hacer el examen.",
         "Responde el examen como siempre.",
         "En cada pregunta de opción múltiple o verdadero/falso, marca poca, media o mucha confianza.",
         "No ve ninguna consecuencia en la nota: la confianza no altera el puntaje.",
       ],
       coleta: [
         "La confianza de cada respuesta objetiva (1, 2 o 3), guardada junto con la respuesta.",
-        "Si cada respuesta fue correcta, que ya forma parte de la corrección automática del examen.",
+        "Si cada respuesta fue correcta y los puntos, que ya forman parte de la corrección automática del examen.",
+        "Inicio, fin y situación de la sesión, los puntos totales y eventos de uso (entrada y envío). El texto de las respuestas abiertas solo sale si el investigador lo pide.",
       ],
       nunca: [
         "Confianza en preguntas abiertas.",
@@ -345,7 +347,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
         { titulo: "Intervención de retroalimentación metacognitiva", desc: "Devolver al grupo el panel de calibración y observar el cambio en exámenes siguientes. El diseño depende del investigador." },
       ],
       limites: [
-        "La confianza por ítem aún no entra en el paquete de investigación ni pide el consentimiento: aparece solo en el panel del docente.",
+        "La confianza solo existe en los exámenes en que el docente activó la opción. Los exámenes de quien no aceptó el consentimiento, o anteriores a la aprobación del CEP, quedan fuera del paquete.",
         "La medida de exceso de confianza es del sistema y no es una escala validada.",
         "Solo vale para preguntas objetivas.",
         "Ninguno de estos recursos se ha usado aún con datos reales.",

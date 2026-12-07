@@ -138,7 +138,7 @@ export default function SystemRoutes() {
       <Route path="/checkin/:token" element={<StudentCheckin />} />
       <Route path="/student/dashboard" element={<StudentDashboard />} />
       <Route path="/student/exam/:sessionId" element={<StudentExam />} />
-      <Route path="/student/results/:sessionId" element={<StudentA11yShell><StudentResults /></StudentA11yShell>} />
+      <Route path="/student/results/:sessionId" element={<StudentA11yShell><StudentResults /><PesquisaConsentGate modulo="prova" emailKey="student_email" sessionParam /></StudentA11yShell>} />
       <Route path="/student/gamification" element={<StudentA11yShell><StudentGamification /></StudentA11yShell>} />
       <Route path="/student/portfolio" element={<StudentA11yShell><StudentPortfolio /></StudentA11yShell>} />
 

@@ -10,6 +10,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const MODULOS_PESQUISA = ["vp", "anamnese", "soap", "recon", "doc", "juri"] as const;
 export type ModuloPesquisa = typeof MODULOS_PESQUISA[number];
+// A prova também pergunta o termo, mas não tem escalas pré e pós: por isso fica fora de MODULOS_PESQUISA (que vale para instrumentos).
+export const MODULOS_CREDENCIAL: readonly string[] = [...MODULOS_PESQUISA, "prova"];
 
 // Tipo de vínculo da sala com a turma, por módulo
 const VINCULO: Record<string, string> = {
@@ -24,7 +26,7 @@ const SALAS: Record<string, { sala: string; part: string; deleted: boolean }> = 
   doc: { sala: "documentation_rooms", part: "documentation_participants", deleted: true },
 };
 
-export interface AlunoPesquisa { classId: string; email: string; modulo: ModuloPesquisa; salaId: string }
+export interface AlunoPesquisa { classId: string; email: string; modulo: ModuloPesquisa | "prova"; salaId: string }
 
 /** Turma de uma sala: a vinculada em que o e-mail consta na lista. */
 export async function turmaDaSala(db: Db, modulo: string, salaId: string, email: string): Promise<string | null> {
@@ -41,8 +43,18 @@ export async function turmaDaSala(db: Db, modulo: string, salaId: string, email:
 /** Confere PIN e e-mail do módulo e devolve a turma. Null se a credencial não vale. */
 export async function identificarAluno(db: Db, b: any): Promise<AlunoPesquisa | null> {
   const email = normEmail(b.email);
-  const modulo = String(b.modulo || "vp") as ModuloPesquisa;
-  if (!email || !MODULOS_PESQUISA.includes(modulo)) return null;
+  const modulo = String(b.modulo || "vp") as ModuloPesquisa | "prova";
+  if (!email || !MODULOS_CREDENCIAL.includes(modulo)) return null;
+
+  // Prova: a credencial é a sessão da prova do próprio aluno (id sigiloso) e o e-mail dela. A turma vem da prova.
+  if (modulo === "prova") {
+    if (typeof b.session_id !== "string" || !UUID.test(b.session_id)) return null;
+    const { data: s } = await db.from("exam_sessions").select("id, student_email, exam_publications(exam_id, exams(class_id))").eq("id", b.session_id).maybeSingle();
+    if (!s || normEmail(s.student_email) !== email) return null;
+    const pub = Array.isArray(s.exam_publications) ? s.exam_publications[0] : s.exam_publications;
+    const exam = Array.isArray(pub?.exams) ? pub.exams[0] : pub?.exams;
+    return exam?.class_id ? { classId: exam.class_id, email, modulo, salaId: pub.exam_id } : null;
+  }
   const pin = typeof b.pin === "string" ? b.pin.trim() : "";
   if (pin.length < 4) return null;
 

@@ -13,6 +13,8 @@ import AccessibilityPanel, { useA11ySettings, getA11yClasses, getA11yStyle, Read
 import { toast } from "sonner";
 import RichTextRenderer from "@/components/RichTextRenderer";
 import ExamProctoring, { type ProctoringConfig } from "@/components/ExamProctoring";
+import { ProjetoConsentDialog } from "@/components/vp-room/PesquisaConsent";
+import { pesquisaAlunoCred, type ProjetoConsent } from "@/lib/pesquisa-aluno";
 
 const FUNCTION_URL = `https://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/student-exam-access`;
 
@@ -60,6 +62,25 @@ export default function StudentExam() {
   const lastSavedRef = useRef<string>("");
 
   const studentEmail = sessionStorage.getItem("student_email");
+
+  // Pesquisa: se a turma está em um projeto que inclui provas, o termo é perguntado ANTES de a prova abrir.
+  // O relógio da prova só começa quando a prova é carregada, então esta etapa não gasta tempo do aluno.
+  // Qualquer falha aqui libera a prova: a pesquisa nunca impede o aluno de fazer a avaliação.
+  const [termoChecado, setTermoChecado] = useState(false);
+  const [projetosTermo, setProjetosTermo] = useState<ProjetoConsent[]>([]);
+  const credProva = sessionId && studentEmail ? { modulo: "prova" as const, pin: "", email: studentEmail, sessionId } : null;
+  const verificarTermo = useCallback(async () => {
+    if (!credProva) { setTermoChecado(true); return; }
+    try {
+      const r = await pesquisaAlunoCred(credProva, { action: "pendentes" });
+      setProjetosTermo(r?.ok ? (r.projetos as ProjetoConsent[]) : []);
+    } catch { setProjetosTermo([]); }
+    setTermoChecado(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, studentEmail]);
+  useEffect(() => { void verificarTermo(); }, [verificarTermo]);
+  const termoPendente = projetosTermo.find((p) => p.decisao === "pendente") || null;
+  const termoLiberado = termoChecado && !termoPendente;
 
   const getStatement = (content: Record<string, unknown>): string => {
     return (content.question_text as string) || (content.statement as string) || (content.title as string) || "Questão sem enunciado";
@@ -131,6 +152,7 @@ export default function StudentExam() {
   submitRef.current = submitExam;
 
   useEffect(() => {
+    if (!termoLiberado) return;
     const loadExam = async () => {
       if (!sessionId || !studentEmail) {
         navigate("/student/auth");
@@ -190,7 +212,7 @@ export default function StudentExam() {
     };
 
     loadExam();
-  }, [sessionId, studentEmail, navigate]);
+  }, [sessionId, studentEmail, navigate, termoLiberado]);
 
   useEffect(() => {
     if (timeLeft === null || timeLeft <= 0) return;
@@ -347,6 +369,15 @@ export default function StudentExam() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [loading, answerableQuestions.length, currentQ]);
+
+  if (termoChecado && termoPendente && credProva) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <p className="max-w-sm px-4 text-center text-sm text-muted-foreground">Antes de abrir a prova, uma pergunta sobre uma pesquisa. O tempo da prova só começa depois.</p>
+        <ProjetoConsentDialog chamar={(body) => pesquisaAlunoCred(credProva, body)} projeto={termoPendente} onDecided={() => { void verificarTermo(); }} />
+      </div>
+    );
+  }
 
   if (loading) {
     return (

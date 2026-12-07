@@ -50,7 +50,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
     etica: [
       "Collecting data from students requires approval by a research ethics committee (CEP in Brazil) and each participant's consent (CNS Resolutions 466/2012 and 510/2016).",
       "Personal data follows Brazil's LGPD. In the export, e-mail is replaced by a pseudonym, and free text only leaves if the researcher asks for it.",
-      "OSCE and Exams do not yet ask for the research consent form.",
+      "OSCE does not yet ask for the research consent form.",
     ],
     refs: ["cns466", "cns510", "lgpd", "fair"],
   },
@@ -92,7 +92,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       limites: [
         "No feature has been used with real data yet. All are live, but in testing.",
         "The SUS anchor translation is by the system team, and the source article calls this version pre-final.",
-        "OSCE and Exams do not yet ask for the research consent form.",
+        "OSCE does not yet ask for the research consent form.",
         "The automatic name cleaning in free text may miss unusual names.",
       ],
       refs: ["cns466", "cns510", "lgpd", "fair", "brooke", "bangor", "lourenco", "bland", "shrout", "koo", "cohen68", "kottner"],
@@ -325,13 +325,15 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       resumo: "Per-item confidence on objective questions and class calibration.",
       intro: "When the teacher turns the option on for an exam, the student marks, on each objective question, how confident they are. Confidence against correctness shows whether the class is well calibrated.",
       aluno: [
+        "Before the exam opens, sees the project's consent form if the class is in a study. The exam clock only starts afterwards, and declining does not stop them from taking the exam.",
         "Answers the exam as usual.",
         "On each multiple-choice or true/false question, marks low, medium or high confidence.",
         "Sees no effect on the grade: confidence does not change the score.",
       ],
       coleta: [
         "The confidence of each objective answer (1, 2 or 3), stored with the answer.",
-        "Whether each answer was correct, which is already part of the exam's automatic grading.",
+        "Whether each answer was correct and the points, which are already part of the exam's automatic grading.",
+        "Start, end and status of the session, total points, and usage events (entry and submission). The text of open answers only leaves if the researcher asks for it.",
       ],
       nunca: [
         "Confidence on open questions.",
@@ -345,7 +347,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
         { titulo: "Metacognitive feedback intervention", desc: "Giving the class the calibration panel and watching the change in later exams. The design is up to the researcher." },
       ],
       limites: [
-        "Per-item confidence does not yet go into the research package or ask for the consent form: it only appears in the teacher's panel.",
+        "Confidence only exists in exams where the teacher turned the option on. Exams from students who did not accept the consent form, or from before CEP approval, stay out of the package.",
         "The overconfidence measure is the system's own and not a validated scale.",
         "It only applies to objective questions.",
         "None of these features has been used with real data yet.",

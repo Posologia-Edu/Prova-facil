@@ -407,6 +407,63 @@ serve(async (req) => {
       }
     }
 
+    // ---- Provas (confiança por item e acerto) ---------------------------------------------------------------------------
+    {
+      const cls = classesDo("prova");
+      if (cls.length) {
+        const exs = await emBlocos(db, "exams", "class_id", cls, "id, class_id, proctoring_config");
+        // deno-lint-ignore no-explicit-any
+        const pubs = exs.length ? await emBlocos(db, "exam_publications", "exam_id", exs.map((e: any) => e.id), "id, exam_id") : [];
+        // deno-lint-ignore no-explicit-any
+        const examDaPub = new Map(pubs.map((p: any) => [p.id, p.exam_id]));
+        // deno-lint-ignore no-explicit-any
+        const pediuConfianca = new Map(exs.map((e: any) => [e.id, e.proctoring_config?.askConfidence === true]));
+        // deno-lint-ignore no-explicit-any
+        const sess = pubs.length ? await emBlocos(db, "exam_sessions", "publication_id", pubs.map((p: any) => p.id), "id, publication_id, student_email, status, started_at, finished_at, total_score, max_score") : [];
+        const tSes = novaTabela({
+          sessao_id: "Id da sessão da prova", prova_id: "Id da prova", id_pesq: "Código do aluno", situacao: "Situação da sessão (submitted, in_progress...)",
+          iniciou_em: "Início", finalizou_em: "Fim", nota_total: "Pontos obtidos na prova", nota_maxima: "Pontos possíveis", pediu_confianca: "A prova pediu a confiança por item",
+        });
+        const incl: { id: string; exam: string }[] = [];
+        for (const s of sess) {
+          const email = norm(s.student_email);
+          if (!incluiAtividade("prova", s.finished_at || s.started_at, [email])) continue;
+          const exam = examDaPub.get(s.publication_id) as string;
+          incl.push({ id: s.id, exam });
+          addLinha(tSes, {
+            sessao_id: s.id, prova_id: exam, id_pesq: await pseudo(email), situacao: s.status, iniciou_em: s.started_at, finalizou_em: s.finished_at,
+            nota_total: s.total_score, nota_maxima: s.max_score, pediu_confianca: pediuConfianca.get(exam) ?? false,
+          });
+        }
+        tabelas.provas_sessoes = tSes;
+        if (incl.length) {
+          const ans = await emBlocos(db, "student_answers", "session_id", incl.map((x) => x.id), "id, session_id, question_id, answer_text, answer_json, is_correct, points_earned, max_points, created_at");
+          // deno-lint-ignore no-explicit-any
+          const qs = await emBlocos(db, "question_bank", "id", [...new Set<string>(ans.map((a: any) => a.question_id))], "id, type");
+          // deno-lint-ignore no-explicit-any
+          const tipoDe = new Map(qs.map((q: any) => [q.id, q.type]));
+          const exDe = new Map(incl.map((x) => [x.id, x.exam]));
+          const colsR: Record<string, string> = {
+            resposta_id: "Id", sessao_id: "Sessão da prova", prova_id: "Prova", questao_id: "Questão do banco", tipo: "Tipo da questão",
+            correta: "Acerto (vazio se ainda não corrigida ou corrigida à mão)", pontos: "Pontos obtidos", pontos_max: "Pontos possíveis",
+            confianca: "Confiança marcada pelo aluno: 1 pouca, 2 média, 3 muita. Vazio se a prova não pediu ou a questão não é objetiva",
+            registrada_em: "Primeiro registro da resposta",
+          };
+          if (incluirTexto) colsR.resposta_texto = "Resposta escrita (texto limpo)";
+          const tR = novaTabela(colsR);
+          for (const a of ans) {
+            const c = Number(a.answer_json?.confidence);
+            addLinha(tR, {
+              resposta_id: a.id, sessao_id: a.session_id, prova_id: exDe.get(a.session_id), questao_id: a.question_id, tipo: tipoDe.get(a.question_id) ?? "",
+              correta: a.is_correct, pontos: a.points_earned, pontos_max: a.max_points, confianca: c === 1 || c === 2 || c === 3 ? c : "",
+              registrada_em: a.created_at, resposta_texto: incluirTexto ? texto(a.answer_text) : undefined,
+            });
+          }
+          tabelas.provas_respostas = tR;
+        }
+      }
+    }
+
     // ---- pares IA x humano e registro da IA -----------------------------------------------------------------------------
     const todosRefs = refsIa.flatMap((r) => r.ids);
     const outs = todosRefs.length ? await emBlocos(db, "ai_outputs", "ref_id", todosRefs) : [];

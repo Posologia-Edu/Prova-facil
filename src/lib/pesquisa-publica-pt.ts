@@ -50,7 +50,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
     etica: [
       "A coleta com alunos exige aprovação do Comitê de Ética em Pesquisa (CEP) e o consentimento de cada participante (Resoluções CNS 466/2012 e 510/2016).",
       "Os dados pessoais seguem a LGPD. Na exportação o e-mail é trocado por pseudônimo, e o texto livre só sai se o pesquisador pedir.",
-      "OSCE e Provas ainda não pedem o termo de pesquisa.",
+      "O OSCE ainda não pede o termo de pesquisa.",
     ],
     refs: ["cns466", "cns510", "lgpd", "fair"],
   },
@@ -92,7 +92,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
       limites: [
         "Nenhum recurso foi usado ainda com dados reais. Todos estão no ar, mas em teste.",
         "A tradução das âncoras da SUS é da equipe do sistema, e o artigo-fonte chama essa versão de pré-final.",
-        "OSCE e Provas ainda não pedem o termo de pesquisa.",
+        "O OSCE ainda não pede o termo de pesquisa.",
         "A limpeza automática de nomes no texto livre pode deixar passar nomes incomuns.",
       ],
       refs: ["cns466", "cns510", "lgpd", "fair", "brooke", "bangor", "lourenco", "bland", "shrout", "koo", "cohen68", "kottner"],
@@ -325,13 +325,15 @@ export const PESQUISA_PT: ConteudoPesquisa = {
       resumo: "Confiança por item nas questões objetivas e calibração da turma.",
       intro: "Quando o docente liga a opção na prova, o aluno marca, em cada questão objetiva, o quanto está confiante. A confiança contra o acerto mostra se a turma está bem calibrada.",
       aluno: [
+        "Antes de a prova abrir, vê o termo do projeto, se a turma estiver em um estudo. O tempo da prova só começa depois, e recusar não impede de fazer a prova.",
         "Responde a prova como de costume.",
         "Em cada questão de múltipla escolha ou verdadeiro/falso, marca pouca, média ou muita confiança.",
         "Não vê nenhuma consequência na nota: a confiança não altera a pontuação.",
       ],
       coleta: [
         "A confiança de cada resposta objetiva (1, 2 ou 3), guardada junto com a resposta.",
-        "O acerto de cada resposta, que já faz parte da correção automática da prova.",
+        "O acerto e os pontos de cada resposta, que já fazem parte da correção automática da prova.",
+        "Início, fim e situação da sessão, os pontos totais, e eventos de uso (entrada e envio). O texto das respostas abertas só sai se o pesquisador pedir.",
       ],
       nunca: [
         "Confiança em questões abertas.",
@@ -345,7 +347,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
         { titulo: "Intervenção de feedback metacognitivo", desc: "Devolver à turma o painel de calibração e observar a mudança em provas seguintes. O desenho depende do pesquisador." },
       ],
       limites: [
-        "A confiança por item ainda não entra no pacote de pesquisa nem pede o termo: ela aparece só no painel do professor.",
+        "A confiança só existe nas provas em que o docente ligou a opção. Provas de quem não aceitou o termo, ou anteriores à aprovação do CEP, ficam fora do pacote.",
         "A medida de excesso de confiança é do sistema e não é uma escala validada.",
         "Só vale para questões objetivas.",
         "Nenhum desses recursos foi usado com dados reais ainda.",

@@ -41,12 +41,13 @@ export async function pesquisaAluno(cvpId: string, body: Record<string, unknown>
 }
 
 /** Credencial de um módulo (PIN da sala + e-mail). No Paciente Virtual também vai o id da sala (cvpId). */
-export interface CredencialPesquisa { modulo: "vp" | "anamnese" | "soap" | "recon" | "doc" | "juri"; pin: string; email: string; cvpId?: string }
+// Na prova não há PIN de sala: a credencial é a sessão da prova do aluno (sessionId) e o e-mail dela.
+export interface CredencialPesquisa { modulo: "vp" | "anamnese" | "soap" | "recon" | "doc" | "juri" | "prova"; pin: string; email: string; cvpId?: string; sessionId?: string }
 
 /** Mesma chamada, com a credencial de qualquer módulo. */
 export async function pesquisaAlunoCred(cred: CredencialPesquisa, body: Record<string, unknown>): Promise<any> {
   const { data, error } = await supabase.functions.invoke("pesquisa-aluno", {
-    body: { modulo: cred.modulo, pin: cred.pin, email: cred.email, cvp_id: cred.cvpId, ...body },
+    body: { modulo: cred.modulo, pin: cred.pin, email: cred.email, cvp_id: cred.cvpId, session_id: cred.sessionId, ...body },
   });
   if (error) throw new Error(error.message || "erro");
   if (data?.error) throw new Error(data.error);
