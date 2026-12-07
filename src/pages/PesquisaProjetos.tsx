@@ -140,6 +140,7 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
   const [novaTurma, setNovaTurma] = useState("");
   const [novosModulos, setNovosModulos] = useState<string[]>([]);
   const [condicao, setCondicao] = useState("");
+  const [confirmaExcluir, setConfirmaExcluir] = useState(false);
 
   const carregar = useCallback(async () => {
     try {
@@ -164,6 +165,17 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
       if (recarregarTermo) setTermo("");
       await carregar();
     } catch (e: any) { toast.error(e.message); }
+    setOcupado(false);
+  };
+
+  const excluirProjeto = async () => {
+    setOcupado(true);
+    try {
+      await chamar({ action: "excluir", project_id: id });
+      toast.success("Projeto excluído.");
+      voltar();
+      return;
+    } catch (e: any) { toast.error(e.message); setConfirmaExcluir(false); }
     setOcupado(false);
   };
 
@@ -202,6 +214,15 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
             <Button variant="outline" disabled={ocupado} onClick={() => agir({ action: "atualizar", ...form }, "Dados salvos.")}>Salvar dados</Button>
             {rascunho && <Button disabled={ocupado} onClick={() => agir({ action: "atualizar", ...form, status: "ativo" }, "Projeto ativado. A coleta começou.")}><ShieldCheck className="h-4 w-4" />Ativar coleta</Button>}
             {ativo && <Button variant="outline" disabled={ocupado} onClick={() => agir({ action: "atualizar", status: "encerrado" }, "Projeto encerrado.")}>Encerrar projeto</Button>}
+            {!confirmaExcluir
+              ? <Button variant="ghost" className="ml-auto text-destructive" disabled={ocupado} onClick={() => setConfirmaExcluir(true)}>Excluir projeto</Button>
+              : (
+                <span className="ml-auto flex flex-wrap items-center gap-2 text-sm">
+                  Excluir de vez? Só funciona se ninguém respondeu ao termo.
+                  <Button variant="destructive" size="sm" disabled={ocupado} onClick={excluirProjeto}>Sim, excluir</Button>
+                  <Button variant="outline" size="sm" disabled={ocupado} onClick={() => setConfirmaExcluir(false)}>Cancelar</Button>
+                </span>
+              )}
           </div>
           {rascunho && <p className="text-xs text-muted-foreground">Para ativar são necessários: parecer e data de aprovação, uma turma com módulo, o termo publicado e o segredo da chave.</p>}
         </CardContent>
@@ -814,7 +835,7 @@ function SinteticoCard() {
   const [porNivel, setPorNivel] = useState("3");
   const [turnos, setTurnos] = useState("6");
   const [execucoes, setExecucoes] = useState<any[]>([]);
-  const [prog, setProg] = useState<{ feitos: number; total: number; erros: string[] } | null>(null);
+  const [prog, setProg] = useState<{ feitos: number; total: number; erros: string[]; fala?: string } | null>(null);
 
   const carregar = async () => {
     try { setExecucoes((await chamarFuncao("pesquisa-aluno-sintetico", { action: "listar" })).execucoes || []); } catch { /* sem execuções ainda */ }
@@ -824,6 +845,23 @@ function SinteticoCard() {
     supabase.from("custom_virtual_patients").select("id, name").is("deleted_at", null).order("name").limit(300).then(({ data }) => setPacientes((data as any) || []));
   }, []);
 
+  // Uma execução = iniciar, uma chamada por fala (cada uma leva segundos) e a correção. Cada passo tenta até 3 vezes.
+  const executar = async (id: string, est: { feitos: number; total: number; erros: string[]; fala?: string }) => {
+    let concluido = false, falhas = 0;
+    while (!concluido) {
+      try {
+        const r = await chamarFuncao("pesquisa-aluno-sintetico", { action: "turno", id });
+        concluido = !!r.concluido; falhas = 0;
+        setProg({ ...est, erros: [...est.erros], fala: `fala ${r.feitos} de ${r.total}` });
+      } catch (e: any) {
+        if (++falhas >= 3) throw e;
+      }
+    }
+    setProg({ ...est, erros: [...est.erros], fala: "corrigindo" });
+    const f = await chamarFuncao("pesquisa-aluno-sintetico", { action: "finalizar", id });
+    if (!f.ok && f.erro) est.erros.push(f.erro);
+  };
+
   const rodar = async () => {
     const reps = Math.max(1, Math.min(10, Number(porNivel) || 3));
     const tarefas = nivel.flatMap((n) => Array.from({ length: reps }, () => n));
@@ -831,14 +869,28 @@ function SinteticoCard() {
     setProg({ ...est });
     for (const n of tarefas) {
       try {
-        const r = await chamarFuncao("pesquisa-aluno-sintetico", { action: "rodar", patient_id: paciente, nivel: n, turnos: Number(turnos) || 6 });
-        if (!r.ok && r.erro) est.erros.push(r.erro);
+        const ini = await chamarFuncao("pesquisa-aluno-sintetico", { action: "iniciar", patient_id: paciente, nivel: n, turnos: Number(turnos) || 6 });
+        await executar(ini.id, est);
       } catch (e: any) { est.erros.push(e.message); }
       est.feitos++;
       setProg({ ...est, erros: [...est.erros] });
     }
     setProg(null);
-    toast.success("Rodada concluída.");
+    toast.success(est.erros.length ? `Rodada concluída com ${est.erros.length} erro(s). As incompletas podem ser retomadas.` : "Rodada concluída.");
+    await carregar();
+  };
+
+  const incompletas = execucoes.filter((e) => e.status === "em_andamento");
+  const retomar = async () => {
+    const est = { feitos: 0, total: incompletas.length, erros: [] as string[] };
+    setProg({ ...est });
+    for (const e of incompletas) {
+      try { await executar(e.id, est); } catch (er: any) { est.erros.push(er.message); }
+      est.feitos++;
+      setProg({ ...est, erros: [...est.erros] });
+    }
+    setProg(null);
+    toast.success("Retomada concluída.");
     await carregar();
   };
 
@@ -886,10 +938,15 @@ function SinteticoCard() {
             </label>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">Serão feitas {nivel.length * (Math.max(1, Math.min(10, Number(porNivel) || 3)))} execuções, uma de cada vez, cada uma levando de um a dois minutos. Mantenha esta aba aberta.</p>
-        <Button onClick={rodar} disabled={!!prog || !paciente || nivel.length === 0}>
-          {prog && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{prog ? `Rodando ${prog.feitos} de ${prog.total}` : "Rodar alunos sintéticos"}
-        </Button>
+        <p className="text-xs text-muted-foreground">Serão feitas {nivel.length * (Math.max(1, Math.min(10, Number(porNivel) || 3)))} execuções, uma de cada vez, cada uma levando de um a dois minutos. Mantenha esta aba aberta: se a conexão cair no meio, a execução fica salva como incompleta e pode ser retomada.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={rodar} disabled={!!prog || !paciente || nivel.length === 0}>
+            {prog && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{prog ? `Rodando ${prog.feitos} de ${prog.total}${prog.fala ? ` (${prog.fala})` : ""}` : "Rodar alunos sintéticos"}
+          </Button>
+          {incompletas.length > 0 && !prog && (
+            <Button variant="outline" onClick={retomar}>Retomar {incompletas.length} incompleta{incompletas.length > 1 ? "s" : ""}</Button>
+          )}
+        </div>
         {prog && prog.erros.length > 0 && <p className="text-xs text-destructive">{prog.erros.length} erro(s). Último: {prog.erros[prog.erros.length - 1]}</p>}
 
         {execucoes.length > 0 && (

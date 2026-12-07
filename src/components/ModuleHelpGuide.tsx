@@ -55,19 +55,29 @@ const ModuleHelpGuide = ({ moduleKey }: ModuleHelpGuideProps) => {
     setManualReopen(false);
   };
 
-  // If dismissed and not manually reopened, show only the help button
+  // If dismissed and not manually reopened, show only the help button (e o link de pesquisa, quando o módulo tem página)
   if (dismissed && !manualReopen) {
     return (
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={handleReopen}
-        className="text-muted-foreground hover:text-primary gap-1.5"
-        title="Mostrar guia de ajuda"
-      >
-        <HelpCircle className="h-4 w-4" />
-        <span className="hidden sm:inline">Ajuda</span>
-      </Button>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={handleReopen}
+          className="text-muted-foreground hover:text-primary gap-1.5"
+          title="Mostrar guia de ajuda"
+        >
+          <HelpCircle className="h-4 w-4" />
+          <span className="hidden sm:inline">Ajuda</span>
+        </Button>
+        {paginaPesquisa && (
+          <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-primary gap-1.5">
+            <Link to={`/pesquisa-educacional/${paginaPesquisa}`} target="_blank" rel="noopener noreferrer" title={conteudoPesquisa(language).ui.consultaLink}>
+              <FlaskConical className="h-4 w-4" />
+              <span className="hidden sm:inline">{conteudoPesquisa(language).ui.consultaLink}</span>
+            </Link>
+          </Button>
+        )}
+      </div>
     );
   }
 

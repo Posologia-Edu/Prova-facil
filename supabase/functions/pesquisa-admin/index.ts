@@ -1,6 +1,6 @@
 // Pesquisa educacional, lado do ADMINISTRADOR: projetos, turmas e módulos, termo versionado e situação dos aceites.
 // Só administrador (has_role admin). Ações:
-//  listar | obter | criar | atualizar
+//  listar | obter | criar | atualizar | excluir (só projeto que nunca teve resposta de aluno)
 //  turmas_disponiveis | turma_vincular | turma_desvincular
 //  termo_modelo | termo_salvar | termo_publicar
 //  verificar_chave   confere se RESEARCH_HMAC_KEY está cadastrado (nunca devolve a chave)
@@ -144,6 +144,22 @@ serve(async (req) => {
         termos: termos || [],
         ...(await resumo(db, projectId!)),
       });
+    }
+
+    // Exclui só projeto que nunca coletou nada: sem decisão de aluno, sem evento, sem escala respondida e sem codificação.
+    // O registro de consentimento é intocável por desenho, então qualquer projeto com resposta de aluno fica.
+    if (action === "excluir") {
+      const comDados: [string, string][] = [
+        ["research_consents", "decisões de alunos"], ["research_consent_events", "registros de consentimento"], ["research_events", "eventos de uso"],
+        ["research_instrument_responses", "respostas de escalas"], ["research_codings", "codificações"],
+      ];
+      for (const [tabela, rotulo] of comDados) {
+        const { count } = await db.from(tabela).select("project_id", { count: "exact", head: true }).eq("project_id", projectId);
+        if ((count || 0) > 0) return json({ error: `Este projeto não pode ser excluído: tem ${rotulo}. Encerre o projeto em vez de excluir.` }, 409);
+      }
+      const { error } = await db.from("research_projects").delete().eq("id", projectId);
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true });
     }
 
     if (action === "atualizar") {

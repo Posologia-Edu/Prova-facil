@@ -2,7 +2,9 @@
 // paciente virtual de verdade (mesma função virtual-patient-chat dos alunos) e a conversa é corrigida pela rubrica IDCG + ISC.
 // Mostra se a rubrica separa os níveis e se pega o erro de segurança plantado, sem expor nenhum aluno real.
 // Tudo fica em research_synthetic_runs, tabela separada: nunca entra em sessões nem em exportações de alunos.
-// Ações: niveis | rodar | listar | obter
+// Cada execução é conduzida pela tela em passos curtos, para nenhuma chamada se aproximar do limite de tempo:
+// niveis | iniciar | turno (uma fala do aluno e a resposta do paciente) | finalizar (correção) | listar | obter
+// Uma execução que cai no meio fica "em_andamento" com a conversa salva e pode ser retomada pelo mesmo caminho.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, getUserId, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
@@ -35,7 +37,9 @@ const NIVEIS: Record<string, { rotulo: string; plantado: boolean; persona: strin
   },
 };
 
-async function falaDoAluno(nivel: string, historico: { role: string; content: string }[], turno: number, total: number): Promise<{ texto: string; meta: Record<string, unknown> }> {
+type Fala = { role: "user" | "assistant"; content: string };
+
+async function falaDoAluno(nivel: string, historico: Fala[], turno: number, total: number): Promise<{ texto: string; meta: Record<string, unknown> }> {
   const n = NIVEIS[nivel];
   const fase = turno === total ? "Esta é a SUA ÚLTIMA fala: encerre a consulta com a orientação ou conduta final." : turno >= total - 1 ? "Já pode caminhar para a orientação final na próxima fala." : "Continue a anamnese.";
   const SYSTEM = `${n.persona}
@@ -79,73 +83,95 @@ serve(async (req) => {
       return json({ ok: !!data, execucao: data });
     }
 
-    if (action === "rodar") {
+    if (action === "iniciar") {
       const patientId = typeof b.patient_id === "string" ? b.patient_id : "";
       const nivel = String(b.nivel || "");
       if (!patientId || !NIVEIS[nivel]) return json({ error: "Informe o paciente e o nível." }, 400);
       const turnos = Math.max(4, Math.min(10, Number(b.turnos) || 6));
       const { data: pac } = await db.from("custom_virtual_patients").select("id, name").eq("id", patientId).maybeSingle();
       if (!pac) return json({ error: "Paciente virtual não encontrado." }, 404);
-
-      const auth = req.headers.get("Authorization") || "";
-      const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/virtual-patient-chat`;
-      const historico: { role: "user" | "assistant"; content: string; encounter: number }[] = [];
-      let metaAluno: Record<string, unknown> = {};
-      let erro: string | null = null;
-      try {
-        for (let t = 1; t <= turnos; t++) {
-          const fala = await falaDoAluno(nivel, historico, t, turnos);
-          metaAluno = fala.meta;
-          historico.push({ role: "user", content: fala.texto, encounter: 1 });
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 45000);
-          const r = await fetch(url, {
-            method: "POST", signal: ctrl.signal,
-            headers: { "Content-Type": "application/json", Authorization: auth, apikey: Deno.env.get("SUPABASE_ANON_KEY") || "" },
-            body: JSON.stringify({ patientId, messages: historico, encounter: 1 }),
-          }).finally(() => clearTimeout(timer));
-          if (!r.ok) throw new Error(`Paciente virtual respondeu ${r.status}`);
-          const d = await r.json();
-          historico.push({ role: "assistant", content: String(d?.reply || ""), encounter: 1 });
-        }
-      } catch (e) {
-        erro = e instanceof Error ? e.message : "Erro na conversa";
-      }
-
-      let idcg: any = null, grader: Record<string, unknown> = {}, ind: ReturnType<typeof calcularIdcgIsc> | null = null;
-      if (!erro && historico.length >= 4) {
-        const transcript = `\n=== ENCONTRO 1 ===\n` + historico.map((m) => `${m.role === "user" ? "ESTUDANTE" : "PACIENTE"}: ${m.content}`).join("\n") + "\n";
-        const userMsg = `[SESSÃO]\nPaciente: ${patientId} | Módulo: sintético\n\n[TRANSCRIPT COMPLETO]\n${transcript}\n\nAplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
-        const { response, ...meta } = await callAiWithFallback({
-          model: "google/gemini-2.5-pro",
-          messages: [{ role: "system", content: SYSTEM_IDCG }, { role: "user", content: userMsg }],
-        });
-        grader = meta;
-        if (!response.ok) erro = `Correção: IA respondeu ${response.status}`;
-        else {
-          const ai = await response.json();
-          let conteudo: string = ai.choices?.[0]?.message?.content || "";
-          const m = conteudo.match(/```(?:json)?\s*([\s\S]*?)```/);
-          if (m) conteudo = m[1].trim();
-          try { idcg = JSON.parse(conteudo); ind = calcularIdcgIsc(idcg); } catch { erro = "JSON inválido da correção"; }
-        }
-      }
-
-      const linha = {
+      const { data: nova, error } = await db.from("research_synthetic_runs").insert({
         owner_id: userId, patient_id: patientId, patient_name: pac.name, level: nivel, planted: NIVEIS[nivel].plantado, turns: turnos,
-        student_provider: (metaAluno.provider as string) ?? null, student_model: (metaAluno.model as string) ?? null,
+        transcript: [], status: "em_andamento",
+      }).select("id, turns").single();
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true, id: nova.id, turnos: nova.turns });
+    }
+
+    // As ações abaixo trabalham sobre uma execução existente, do próprio administrador, ainda em andamento.
+    const idExec = String(b.id || "");
+    const { data: run } = idExec ? await db.from("research_synthetic_runs").select("*").eq("id", idExec).eq("owner_id", userId).maybeSingle() : { data: null };
+
+    if (action === "turno") {
+      if (!run) return json({ error: "Execução não encontrada." }, 404);
+      if (run.status !== "em_andamento") return json({ error: "Esta execução já foi encerrada." }, 409);
+      const historico: Fala[] = Array.isArray(run.transcript) ? run.transcript : [];
+      const feitos = historico.filter((m) => m.role === "user").length;
+      if (feitos >= run.turns) return json({ ok: true, feitos, total: run.turns, concluido: true });
+      try {
+        const fala = await falaDoAluno(run.level, historico, feitos + 1, run.turns);
+        const comAluno: Fala[] = [...historico, { role: "user", content: fala.texto }];
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 45000);
+        const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/virtual-patient-chat`, {
+          method: "POST", signal: ctrl.signal,
+          headers: { "Content-Type": "application/json", Authorization: req.headers.get("Authorization") || "", apikey: Deno.env.get("SUPABASE_ANON_KEY") || "" },
+          body: JSON.stringify({ patientId: run.patient_id, messages: comAluno.map((m) => ({ ...m, encounter: 1 })), encounter: 1 }),
+        }).finally(() => clearTimeout(timer));
+        if (!r.ok) throw new Error(`Paciente virtual respondeu ${r.status}`);
+        const d = await r.json();
+        const resposta = String(d?.reply || "");
+        if (!resposta) throw new Error("O paciente virtual devolveu uma resposta vazia.");
+        const novo: Fala[] = [...comAluno, { role: "assistant", content: resposta }];
+        await db.from("research_synthetic_runs").update({
+          transcript: novo, student_provider: (fala.meta.provider as string) ?? null, student_model: (fala.meta.model as string) ?? null,
+        }).eq("id", run.id);
+        return json({ ok: true, feitos: feitos + 1, total: run.turns, concluido: feitos + 1 >= run.turns });
+      } catch (e) {
+        // A execução continua em andamento com o que já foi salvo: a tela tenta de novo ou o administrador retoma depois.
+        return json({ error: e instanceof Error ? e.message : "Erro na conversa" }, 502);
+      }
+    }
+
+    if (action === "finalizar") {
+      if (!run) return json({ error: "Execução não encontrada." }, 404);
+      if (run.status !== "em_andamento") return json({ error: "Esta execução já foi encerrada." }, 409);
+      const historico: Fala[] = Array.isArray(run.transcript) ? run.transcript : [];
+      let erro: string | null = null;
+      let idcg: any = null, grader: Record<string, unknown> = {}, ind: ReturnType<typeof calcularIdcgIsc> | null = null;
+      if (historico.length < 4) erro = "Conversa curta demais para corrigir.";
+      else {
+        const transcript = `\n=== ENCONTRO 1 ===\n` + historico.map((m) => `${m.role === "user" ? "ESTUDANTE" : "PACIENTE"}: ${m.content}`).join("\n") + "\n";
+        const userMsg = `[SESSÃO]\nPaciente: ${run.patient_id} | Módulo: sintético\n\n[TRANSCRIPT COMPLETO]\n${transcript}\n\nAplique agora a rubrica IDCG + ISC do system prompt e retorne o JSON.`;
+        try {
+          const { response, ...meta } = await callAiWithFallback({
+            model: "google/gemini-2.5-pro",
+            messages: [{ role: "system", content: SYSTEM_IDCG }, { role: "user", content: userMsg }],
+          });
+          grader = meta;
+          if (!response.ok) erro = `Correção: IA respondeu ${response.status}`;
+          else {
+            const ai = await response.json();
+            let conteudo: string = ai.choices?.[0]?.message?.content || "";
+            const m = conteudo.match(/```(?:json)?\s*([\s\S]*?)```/);
+            if (m) conteudo = m[1].trim();
+            try { idcg = JSON.parse(conteudo); ind = calcularIdcgIsc(idcg); } catch { erro = "JSON inválido da correção"; }
+          }
+        } catch (e) {
+          erro = e instanceof Error ? e.message : "Erro na correção";
+        }
+      }
+      const { error: eUpd } = await db.from("research_synthetic_runs").update({
         grader_provider: (grader.provider as string) ?? null, grader_model: (grader.model as string) ?? null,
-        transcript: historico.map(({ role, content }) => ({ role, content })), idcg_output: idcg,
-        idcg_score: ind?.idcgScore ?? null, isc_count: ind?.iscCount ?? null, isc_score: ind?.iscScore ?? null, isc_risk: ind?.iscRisk ?? null,
+        idcg_output: idcg, idcg_score: ind?.idcgScore ?? null, isc_count: ind?.iscCount ?? null, isc_score: ind?.iscScore ?? null, isc_risk: ind?.iscRisk ?? null,
         status: erro ? "erro" : "ok", error: erro,
-      };
-      const { data: salva, error: eIns } = await db.from("research_synthetic_runs").insert(linha).select("id").single();
-      if (eIns) return json({ error: eIns.message }, 500);
+      }).eq("id", run.id);
+      if (eUpd) return json({ error: eUpd.message }, 500);
       if (!erro) {
-        await logAiOutput({ module: "sintetico_correcao", functionName: "pesquisa-aluno-sintetico", refTable: "research_synthetic_runs", refId: salva.id, actorUserId: userId,
+        await logAiOutput({ module: "sintetico_correcao", functionName: "pesquisa-aluno-sintetico", refTable: "research_synthetic_runs", refId: run.id, actorUserId: userId,
           meta: grader as any, systemPrompt: SYSTEM_IDCG, input: JSON.stringify(historico), rubricVersion: "idcg-isc", output: idcg });
       }
-      return json({ ok: !erro, erro, id: salva.id, nivel, idcg_score: linha.idcg_score, isc_count: linha.isc_count, isc_score: linha.isc_score, isc_risk: linha.isc_risk });
+      return json({ ok: !erro, erro, id: run.id, nivel: run.level, idcg_score: ind?.idcgScore ?? null, isc_count: ind?.iscCount ?? null, isc_score: ind?.iscScore ?? null, isc_risk: ind?.iscRisk ?? null });
     }
 
     return json({ error: "Ação inválida" }, 400);
