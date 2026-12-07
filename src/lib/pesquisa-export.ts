@@ -62,7 +62,10 @@ ${instr.length ? instr.join("\n") : "- nenhum instrumento aplicado."}
 ## Notas sobre as notas
 - nota_ia e nota_humana estão em 0 a 10. Em vp, nota_ia é a nota final antes de qualquer ajuste do docente e nota_humana é a nota vigente; se o docente não ajustou, as duas são iguais (ajustada_pelo_docente = FALSE) e isso NÃO prova concordância ativa.
 - Em doc, nota_ia é recalculada da resposta bruta da IA e dos critérios guardados; fica vazia quando os critérios não foram guardados.
-- Júri: a nota original da IA não é preservada quando o docente edita; use juri_avaliacoes só como nota vigente e como marca de edição.
+- Júri: juri_avaliacoes traz a nota vigente (nota) e, em nota_original_ia, a nota geral que a IA deu antes de qualquer edição do docente. A nota original só existe nas correções feitas depois de esse campo existir; nas anteriores fica vazia.
+- Anamnese: o par IA × docente cobre só o registro escrito. nota_humana é a pontuação que o docente confirmou; nota_ia é a sugestão da IA e fica vazia nas respostas pontuadas à mão ou corrigidas antes de a saída ser registrada por resposta.
+- Paciente Virtual: o segundo juiz (pares_ia_ia) tem duas escalas separadas: vp (IDCG, 1 a 5) e vp_nota (nota final, 0 a 10).
+- Provas: provas_sessoes e provas_respostas trazem acerto, pontos e a confiança por item (1 pouca, 2 média, 3 muita). A confiança só existe nas provas em que o docente ligou a opção e só em questões objetivas.
 - O modelo de IA de cada correção está em ia_registros.csv e em pares_ia_humano.csv (provedor, modelo, rubrica_versao).
 `;
 }

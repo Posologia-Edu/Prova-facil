@@ -734,6 +734,9 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
   const [progresso, setProgresso] = useState<string>("");
   const [itens, setItens] = useState<any[] | null>(null);
   const [escolha, setEscolha] = useState<Record<string, string>>({});
+  // Revisão cega por padrão: a tela não mostra o código da IA até o revisor confirmar o seu.
+  const [cego, setCego] = useState(true);
+  const [revelados, setRevelados] = useState<Record<string, { ia: string; bateu: boolean }>>({});
 
   const paraTexto = (codes: any[]) => codes.map((c) => `${c.id} | ${c.label} | ${c.description || ""}`).join("\n");
   const doTexto = () => livroTxt.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const [id, label, ...resto] = l.split("|").map((x) => x.trim()); return { id, label, description: resto.join(" | ") }; });
@@ -775,11 +778,17 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
   };
 
   const revisar = async () => {
-    try { const r = await chamarFuncao("pesquisa-codificar", { action: "revisao", project_id: projectId, n: 20 }); setItens(r.itens); setEscolha(Object.fromEntries(r.itens.map((x: any) => [x.message_id, x.codigo_ia]))); }
+    try { const r = await chamarFuncao("pesquisa-codificar", { action: "revisao", project_id: projectId, n: 20, cego }); setRevelados({}); setItens(r.itens); setEscolha(Object.fromEntries(r.itens.filter((x: any) => x.codigo_ia).map((x: any) => [x.message_id, x.codigo_ia]))); }
     catch (e: any) { toast.error(e.message); }
   };
   const confirmar = async (it: any) => {
-    try { await chamarFuncao("pesquisa-codificar", { action: "revisao_salvar", project_id: projectId, message_id: it.message_id, code_id: escolha[it.message_id] }); setItens((cur) => (cur || []).filter((x) => x.message_id !== it.message_id)); await carregar(); }
+    try {
+      const r = await chamarFuncao("pesquisa-codificar", { action: "revisao_salvar", project_id: projectId, message_id: it.message_id, code_id: escolha[it.message_id], cego });
+      // Cego: a fala fica na lista, agora com o código da IA revelado. Aberto: some, como antes.
+      if (cego) setRevelados((cur) => ({ ...cur, [it.message_id]: { ia: r.codigo_ia, bateu: !!r.bateu } }));
+      else setItens((cur) => (cur || []).filter((x) => x.message_id !== it.message_id));
+      await carregar();
+    }
     catch (e: any) { toast.error(e.message); }
   };
 
@@ -802,6 +811,9 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
           <Button variant="outline" size="sm" onClick={salvarLivro} disabled={ocupado || !livroTxt.trim()}>Salvar livro</Button>
           <Button size="sm" onClick={codificar} disabled={ocupado || !versao}>{ocupado && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{progresso || "Codificar com IA"}</Button>
           <Button variant="outline" size="sm" onClick={revisar} disabled={ocupado || !resumo?.total_ia}>Revisar amostra</Button>
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground" htmlFor="cod-cego">
+            <Checkbox id="cod-cego" checked={cego} onCheckedChange={(c) => setCego(c === true)} />Revisão cega (esconde o código da IA até você confirmar o seu)
+          </label>
         </div>
         {resumo && versao && (
           <p className="text-sm">{resumo.total_ia} falas codificadas pela IA · {resumo.total_humano} revisadas · kappa IA × revisor: <b>{fmt(k)}</b>{(resumo.pares || []).length < 30 ? " (poucas falas revisadas: leia com cautela)" : ""}</p>
@@ -813,12 +825,19 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
                 {it.contexto && <p className="mb-1 text-xs text-muted-foreground">Paciente: {it.contexto}</p>}
                 <p className="text-sm">Aluno: {it.texto}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <Select value={escolha[it.message_id]} onValueChange={(v) => setEscolha({ ...escolha, [it.message_id]: v })}>
-                    <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                  <Select value={escolha[it.message_id] || ""} disabled={!!revelados[it.message_id]} onValueChange={(v) => setEscolha({ ...escolha, [it.message_id]: v })}>
+                    <SelectTrigger className="w-64"><SelectValue placeholder="Escolha o código" /></SelectTrigger>
                     <SelectContent>{codigos.map((c) => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}</SelectContent>
                   </Select>
-                  <Button size="sm" onClick={() => confirmar(it)}>{escolha[it.message_id] === it.codigo_ia ? "Concordo com a IA" : "Salvar meu código"}</Button>
+                  {!revelados[it.message_id] && (
+                    <Button size="sm" disabled={!escolha[it.message_id]} onClick={() => confirmar(it)}>{!cego && escolha[it.message_id] === it.codigo_ia ? "Concordo com a IA" : "Salvar meu código"}</Button>
+                  )}
                 </div>
+                {revelados[it.message_id] && (
+                  <p className="mt-2 text-xs">
+                    A IA tinha escolhido <b>{codigos.find((c) => c.id === revelados[it.message_id].ia)?.label || revelados[it.message_id].ia}</b>: {revelados[it.message_id].bateu ? "bateu com o seu." : "não bateu com o seu."}
+                  </p>
+                )}
               </div>
             ))}
           </div>

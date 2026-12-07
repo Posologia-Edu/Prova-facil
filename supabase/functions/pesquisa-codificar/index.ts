@@ -145,6 +145,7 @@ Responda EXCLUSIVAMENTE com JSON válido: {"codigos":[{"id":"<id da fala>","codi
 
     if (action === "revisao") {
       const n = Math.max(1, Math.min(40, Number(b.n) || 20));
+      const cego = b.cego !== false;
       const { data: ia } = await db.from("research_codings").select("message_id, session_id, code_id").eq("codebook_id", livro.id).eq("source", "ia").limit(5000);
       const { data: hum } = await db.from("research_codings").select("message_id").eq("codebook_id", livro.id).eq("source", "humano").limit(5000);
       const feitos = new Set((hum || []).map((h: any) => h.message_id));
@@ -154,23 +155,31 @@ Responda EXCLUSIVAMENTE com JSON válido: {"codigos":[{"id":"<id da fala>","codi
       for (const c of pend) {
         const { data: msg } = await db.from("virtual_patient_messages").select("id, content, created_at").eq("id", c.message_id).maybeSingle();
         const { data: ant } = await db.from("virtual_patient_messages").select("content").eq("session_id", c.session_id).eq("role", "assistant").lt("created_at", msg?.created_at || "9999").order("created_at", { ascending: false }).limit(1).maybeSingle();
-        itens.push({ message_id: c.message_id, texto: lim.limpar(msg?.content || ""), contexto: lim.limpar(ant?.content || "").slice(0, 400), codigo_ia: c.code_id });
+        // Revisão cega (padrão): o código da IA NÃO vai para a tela, para o revisor não ser influenciado por ele (viés de ancoragem).
+        itens.push({ message_id: c.message_id, texto: lim.limpar(msg?.content || ""), contexto: lim.limpar(ant?.content || "").slice(0, 400), ...(cego ? {} : { codigo_ia: c.code_id }) });
       }
-      return json({ ok: true, itens, pendentes: (ia || []).length - (hum || []).length });
+      return json({ ok: true, cego, itens, pendentes: (ia || []).length - (hum || []).length });
     }
 
     if (action === "revisao_salvar") {
       const messageId = typeof b.message_id === "string" && UUID.test(b.message_id) ? b.message_id : null;
       const codigo = String(b.code_id || "");
       if (!messageId || !ids.has(codigo)) return json({ error: "Dados inválidos" }, 400);
-      const { data: ia } = await db.from("research_codings").select("session_id").eq("codebook_id", livro.id).eq("message_id", messageId).eq("source", "ia").maybeSingle();
+      const { data: ia } = await db.from("research_codings").select("session_id, code_id").eq("codebook_id", livro.id).eq("message_id", messageId).eq("source", "ia").maybeSingle();
       if (!ia) return json({ error: "Esta fala não foi codificada pela IA neste projeto." }, 409);
+      // Revisão cega: uma vez dado o código (e revelado o da IA), ele não pode ser trocado, senão a cegueira perde o sentido.
+      const cego = b.cego !== false;
+      if (cego) {
+        const { data: ja } = await db.from("research_codings").select("code_id").eq("codebook_id", livro.id).eq("message_id", messageId).eq("source", "humano").maybeSingle();
+        if (ja) return json({ error: "Esta fala já foi revisada." }, 409);
+      }
       const { error } = await db.from("research_codings").upsert(
         { project_id: projectId, codebook_id: livro.id, session_id: ia.session_id, message_id: messageId, code_id: codigo, source: "humano" },
         { onConflict: "codebook_id,message_id,source" },
       );
       if (error) return json({ error: error.message }, 500);
-      return json({ ok: true });
+      // Só agora, com o código do revisor gravado, o da IA é revelado.
+      return json({ ok: true, codigo_ia: ia.code_id, bateu: ia.code_id === codigo });
     }
 
     if (action === "resumo") {
