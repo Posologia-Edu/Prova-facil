@@ -153,7 +153,9 @@ serve(async (req) => {
       const { data: sort } = await db.from("research_sorteios").select("experiment_id, arm").eq("project_id", projectId);
       const porExp: Record<string, Record<string, number>> = {};
       for (const s of sort || []) { const c = (porExp[s.experiment_id] ||= {}); c[s.arm] = (c[s.arm] || 0) + 1; }
+      const { data: cors } = await db.from("research_corretores").select("id, label, created_at, revoked_at, last_used_at").eq("project_id", projectId).order("created_at");
       return json({
+        corretores: cors || [],
         experimentos: (exps || []).map((e: any) => ({ ...e, sorteados: porExp[e.id] || {} })),
         instrumentos: (instr || []).map((i: any) => ({ ...i, respostas: respondidos[i.id] || { pre: 0, pos: 0 } })),
         projeto: proj,
@@ -312,6 +314,26 @@ serve(async (req) => {
       }
       const { error } = await db.from("research_experiments")
         .insert({ project_id: projectId, module: modulo, kind: cfg.kind, arms: cfg.arms, block_size: bloco, subsample_pct: sub, seed: hexAleatorio(24) });
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true });
+    }
+
+    // Corretor por link: o token aparece UMA vez, na resposta de criação; no banco fica só o hash.
+    if (action === "corretor_criar") {
+      const label = clip(b.label, 80);
+      if (!label) return json({ error: "Dê um nome de referência ao corretor." }, 400);
+      const token = hexAleatorio(24);
+      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+      const hash = Array.from(new Uint8Array(buf)).map((x) => x.toString(16).padStart(2, "0")).join("");
+      const { error } = await db.from("research_corretores").insert({ project_id: projectId, label, token_hash: hash });
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true, token });
+    }
+
+    if (action === "corretor_revogar") {
+      const cid = typeof b.corretor_id === "string" && UUID.test(b.corretor_id) ? b.corretor_id : null;
+      if (!cid) return json({ error: "corretor_id inválido" }, 400);
+      const { error } = await db.from("research_corretores").update({ revoked_at: new Date().toISOString() }).eq("id", cid).eq("project_id", projectId);
       if (error) return json({ error: error.message }, 500);
       return json({ ok: true });
     }

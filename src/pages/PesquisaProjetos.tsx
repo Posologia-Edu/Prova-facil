@@ -274,6 +274,8 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
 
       <ExperimentosCard experimentos={d.experimentos || []} modulosProjeto={[...new Set<string>((d.turmas || []).flatMap((t: any) => t.modules || []))]} rascunho={rascunho} onChange={carregar} projectId={id} />
 
+      <CorretoresCard projectId={id} corretores={d.corretores || []} onChange={carregar} />
+
       <InstrumentosCard projectId={id} instrumentos={d.instrumentos || []} modulosProjeto={[...new Set<string>((d.turmas || []).flatMap((t: any) => t.modules || []))]} encerrado={p.status === "encerrado"} onChange={carregar} />
 
       <Card>
@@ -411,6 +413,55 @@ function ExperimentosCard({ projectId, experimentos, modulosProjeto, rascunho, o
               </div>
             )
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function CorretoresCard({ projectId, corretores, onChange }: { projectId: string; corretores: any[]; onChange: () => void }) {
+  const [nome, setNome] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const [novo, setNovo] = useState<string | null>(null);
+
+  const criar = async () => {
+    setOcupado(true);
+    try {
+      const r = await chamar({ action: "corretor_criar", project_id: projectId, label: nome });
+      setNovo(`${window.location.origin}/corretor/${r.token}`);
+      setNome("");
+      onChange();
+    } catch (e: any) { toast.error(e.message); }
+    setOcupado(false);
+  };
+  const revogar = async (cid: string) => {
+    setOcupado(true);
+    try { await chamar({ action: "corretor_revogar", project_id: projectId, corretor_id: cid }); toast.success("Link revogado."); onChange(); } catch (e: any) { toast.error(e.message); }
+    setOcupado(false);
+  };
+
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Segunda corretora (link pessoal)</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          Quem tem o link corrige às cegas, sem login, as dissertativas da subamostra comum das provas, só de alunos que aceitaram o termo. Não vê nome, nota da IA nem a sua, e não altera nenhuma nota real. O link aparece uma única vez.
+        </p>
+        {corretores.map((c) => (
+          <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5 text-sm">
+            <span>{c.label}{c.revoked_at ? " (revogado)" : ""}<span className="ml-2 text-xs text-muted-foreground">{c.last_used_at ? `último acesso ${new Date(c.last_used_at).toLocaleString("pt-BR")}` : "nunca acessou"}</span></span>
+            {!c.revoked_at && <Button variant="ghost" size="sm" disabled={ocupado} onClick={() => revogar(c.id)}>Revogar</Button>}
+          </div>
+        ))}
+        {novo && (
+          <div className="space-y-1 rounded-md border border-dashed p-3">
+            <p className="text-xs font-medium">Copie e envie agora. Não será mostrado de novo:</p>
+            <Input readOnly value={novo} onFocus={(e) => e.currentTarget.select()} />
+          </div>
+        )}
+        <div className="flex gap-2">
+          <Input placeholder="Nome de referência (só você vê)" value={nome} onChange={(e) => setNome(e.target.value)} />
+          <Button variant="outline" size="sm" disabled={ocupado || !nome.trim()} onClick={criar}>Gerar link</Button>
+        </div>
       </CardContent>
     </Card>
   );
