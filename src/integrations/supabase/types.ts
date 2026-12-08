@@ -7196,6 +7196,64 @@ export type Database = {
           },
         ]
       }
+      research_percepcao_feedback: {
+        Row: {
+          comentario: string | null
+          created_at: string
+          descreveu: number
+          id: string
+          justo: number
+          motivou: number
+          mudaria: number
+          project_id: string
+          sorteio_id: string
+          student_email: string
+          util: number
+        }
+        ComputedFields: never
+        Insert: {
+          comentario?: string | null
+          created_at?: string
+          descreveu: number
+          id?: string
+          justo: number
+          motivou: number
+          mudaria: number
+          project_id: string
+          sorteio_id: string
+          student_email: string
+          util: number
+        }
+        Update: {
+          comentario?: string | null
+          created_at?: string
+          descreveu?: number
+          id?: string
+          justo?: number
+          motivou?: number
+          mudaria?: number
+          project_id?: string
+          sorteio_id?: string
+          student_email?: string
+          util?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_percepcao_feedback_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_percepcao_feedback_sorteio_id_fkey"
+            columns: ["sorteio_id"]
+            isOneToOne: false
+            referencedRelation: "research_sorteios"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_project_classes: {
         Row: {
           class_id: string
