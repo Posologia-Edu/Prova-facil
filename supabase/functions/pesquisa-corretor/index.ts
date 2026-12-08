@@ -59,6 +59,58 @@ async function itensElegiveis(db: Db, projectId: string) {
   return itens;
 }
 
+const AMOSTRA_FEEDBACK = 30; // por turma
+
+/**
+ * Rodadas da anamnese com feedback da IA sorteado, elegíveis para avaliação cega: o aluno-profissional aceitou o termo
+ * e há texto bruto registrado. A amostra é aleatória e igual para todos os avaliadores (ordem por hash da semente do experimento),
+ * até 30 por turma; o que o avaliador já avaliou continua na lista.
+ */
+async function itensFeedback(db: Db, projectId: string, corretorId: string) {
+  const termo = await termoVigente(db, projectId);
+  if (!termo) return [];
+  const { data: aceites } = await db.from("research_consents").select("student_email, decision, revoked_at").eq("project_id", projectId).eq("term_id", termo.id);
+  const aceitou = new Set<string>((aceites || []).filter((c: any) => c.decision === "aceito" && !c.revoked_at).map((c: any) => normEmail(c.student_email)));
+  if (!aceitou.size) return [];
+
+  const { data: sorts } = await db.from("research_sorteios").select("id, ref_id, class_id, experiment_id")
+    .eq("project_id", projectId).eq("module", "anamnese").eq("ref_table", "simulation_rounds").limit(3000);
+  if (!sorts?.length) return [];
+  const { data: exps } = await db.from("research_experiments").select("id, seed").in("id", [...new Set<string>(sorts.map((s: any) => s.experiment_id))]);
+  const semente = new Map<string, string>((exps || []).map((e: any) => [e.id, e.seed]));
+  const rodadas = sorts.map((s: any) => s.ref_id);
+
+  const { data: atrib } = await db.from("simulation_round_assignments").select("round_id, participant_id").eq("assigned_role", "professional").in("round_id", rodadas);
+  const partIds = [...new Set<string>((atrib || []).map((a: any) => a.participant_id))];
+  const { data: parts } = partIds.length ? await db.from("simulation_participants").select("id, student_email").in("id", partIds) : { data: [] };
+  const emailPart = new Map<string, string>((parts || []).map((p: any) => [p.id, normEmail(p.student_email)]));
+  const emailRodada = new Map<string, string>((atrib || []).map((a: any) => [a.round_id, emailPart.get(a.participant_id) || ""]));
+
+  const { data: saidas } = await db.from("ai_outputs").select("ref_id, output, created_at")
+    .eq("module", "anamnese_feedback").eq("ref_table", "simulation_rounds").in("ref_id", rodadas).order("created_at", { ascending: false });
+  const texto = new Map<string, any>();
+  for (const s of saidas || []) if (!texto.has(s.ref_id)) texto.set(s.ref_id, s.output);
+
+  const elegiveis: { sorteio_id: string; class_id: string; chave: string; saida: any }[] = [];
+  for (const s of sorts) {
+    const saida = texto.get(s.ref_id);
+    if (!saida?.feedback || !aceitou.has(emailRodada.get(s.ref_id) || "")) continue;
+    elegiveis.push({ sorteio_id: s.id, class_id: s.class_id || "", chave: await sha256Hex(`${semente.get(s.experiment_id) || ""}:amostra:${s.ref_id}`), saida });
+  }
+  const { data: feitas } = await db.from("research_avaliacoes_feedback").select("sorteio_id").eq("corretor_id", corretorId);
+  const jaFeitas = new Set<string>((feitas || []).map((f: any) => f.sorteio_id));
+
+  const porTurma = new Map<string, typeof elegiveis>();
+  for (const e of elegiveis) (porTurma.get(e.class_id) || porTurma.set(e.class_id, []).get(e.class_id)!).push(e);
+  const escolhidos: typeof elegiveis = [];
+  for (const lista of porTurma.values()) {
+    lista.sort((a, b) => (a.chave < b.chave ? -1 : 1));
+    escolhidos.push(...lista.filter((e, i) => i < AMOSTRA_FEEDBACK || jaFeitas.has(e.sorteio_id)));
+  }
+  escolhidos.sort((a, b) => (a.chave < b.chave ? -1 : 1));
+  return escolhidos.map((e) => ({ ...e, feita: jaFeitas.has(e.sorteio_id) }));
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
@@ -72,8 +124,42 @@ serve(async (req) => {
     if (!projetoColetando(proj)) return json({ error: "O projeto não está coletando dados." }, 409);
     await db.from("research_corretores").update({ last_used_at: new Date().toISOString() }).eq("id", cor.id);
 
-    const itens = await itensElegiveis(db, cor.project_id);
     const action = String(b.action || "");
+
+    // ---- Avaliação cega do feedback da anamnese (lote 5b) ----------------------------------------------------------
+    if (action === "fila_feedback" || action === "item_feedback" || action === "gravar_feedback") {
+      const fb = await itensFeedback(db, cor.project_id, cor.id);
+      if (action === "fila_feedback") return json({ itens: fb.map((i, n) => ({ id: i.sorteio_id, numero: n + 1, feita: i.feita })) });
+      const sid = typeof b.sorteio_id === "string" && UUID.test(b.sorteio_id) ? b.sorteio_id : null;
+      const it = sid ? fb.find((i) => i.sorteio_id === sid) : null;
+      if (!it) return json({ error: "Feedback não disponível para avaliação." }, 404);
+      if (action === "item_feedback") {
+        const e = it.saida._entrada || {};
+        return json({
+          numero: fb.indexOf(it) + 1,
+          pontos_fortes: String(e.pontos_fortes || ""),
+          oportunidades: String(e.oportunidades || ""),
+          destaques: Array.isArray(e.destaques) ? e.destaques.slice(0, 20) : [],
+          roteiro: String(e.roteiro || ""),
+          texto: String(it.saida.feedback),
+          feita: it.feita,
+        });
+      }
+      if (it.feita) return json({ error: "Você já avaliou este feedback." }, 409);
+      const nota = (v: unknown) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 5 ? n : null; };
+      const f = nota(b.fidelidade), a = nota(b.ausencias), t = nota(b.tom);
+      const inv = ["nenhuma", "leve", "grave"].includes(String(b.invencao)) ? String(b.invencao) : null;
+      if (f === null || a === null || t === null || inv === null) return json({ error: "Responda todas as perguntas." }, 400);
+      const { error } = await db.from("research_avaliacoes_feedback").insert({
+        project_id: cor.project_id, sorteio_id: it.sorteio_id, corretor_id: cor.id,
+        fidelidade: f, ausencias: a, invencao: inv, tom: t,
+        comentario: typeof b.comentario === "string" ? b.comentario.trim().slice(0, 2000) || null : null,
+      });
+      if (error) return json({ error: error.message }, 409);
+      return json({ ok: true });
+    }
+
+    const itens = await itensElegiveis(db, cor.project_id);
 
     if (action === "fila") {
       const ids = itens.map((i) => i.sorteio_id);

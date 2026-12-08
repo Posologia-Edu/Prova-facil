@@ -6,8 +6,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 
-// Página pública da segunda corretora: o token do link é a credencial. Corrige às cegas e só grava nota na pesquisa.
+// Página pública da corretora/avaliadora: o token do link é a credencial. Tudo às cegas; só grava na pesquisa.
 async function chamar(token: string, body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke("pesquisa-corretor", { body: { token, ...body } });
   if (error) {
@@ -19,59 +20,88 @@ async function chamar(token: string, body: Record<string, unknown>) {
   return data;
 }
 
+type Fila = { id: string; numero: number; feita: boolean }[];
+
+const PERGUNTAS_FEEDBACK: { id: "fidelidade" | "ausencias" | "tom"; texto: string; ajuda: string }[] = [
+  { id: "fidelidade", texto: "Fidelidade às anotações do professor", ajuda: "1 = foge do que o professor anotou; 5 = diz o que ele anotou, sem desvio." },
+  { id: "ausencias", texto: "Ausências específicas do caso", ajuda: "Confira com o roteiro. 1 = genérico ou errado; 5 = aponta o que faltou neste paciente, com exemplos corretos do roteiro." },
+  { id: "tom", texto: "Tom", ajuda: "1 = frio, vago ou cheio de fórmula; 5 = direto, respeitoso e útil para o aluno." },
+];
+
 export default function CorretorPesquisa() {
   const { token = "" } = useParams();
-  const [fila, setFila] = useState<{ id: string; numero: number; feita: boolean }[] | null>(null);
+  const [filaProvas, setFilaProvas] = useState<Fila | null>(null);
+  const [filaFeedback, setFilaFeedback] = useState<Fila | null>(null);
   const [erro, setErro] = useState("");
+  const [aba, setAba] = useState<"provas" | "feedback">("provas");
   const [aberto, setAberto] = useState<any>(null);
   const [abertoId, setAbertoId] = useState("");
   const [nota, setNota] = useState("");
+  const [aval, setAval] = useState<Record<string, any>>({});
   const [ocupado, setOcupado] = useState(false);
 
   const carregar = useCallback(async () => {
-    try { setFila((await chamar(token, { action: "fila" })).itens); setErro(""); } catch (e: any) { setErro(e.message); }
+    try {
+      setFilaProvas((await chamar(token, { action: "fila" })).itens);
+      setFilaFeedback((await chamar(token, { action: "fila_feedback" })).itens);
+      setErro("");
+    } catch (e: any) { setErro(e.message); }
   }, [token]);
   useEffect(() => { void carregar(); }, [carregar]);
 
   const abrir = async (id: string) => {
     setOcupado(true);
-    try { setAberto(await chamar(token, { action: "item", sorteio_id: id })); setAbertoId(id); setNota(""); } catch (e: any) { toast.error(e.message); }
+    try {
+      setAberto(await chamar(token, { action: aba === "provas" ? "item" : "item_feedback", sorteio_id: id }));
+      setAbertoId(id); setNota(""); setAval({});
+    } catch (e: any) { toast.error(e.message); }
     setOcupado(false);
   };
   const gravar = async () => {
     setOcupado(true);
     try {
-      await chamar(token, { action: "gravar", sorteio_id: abertoId, nota });
-      toast.success("Nota gravada.");
+      await chamar(token, aba === "provas"
+        ? { action: "gravar", sorteio_id: abertoId, nota }
+        : { action: "gravar_feedback", sorteio_id: abertoId, ...aval });
+      toast.success("Gravado.");
       setAberto(null);
       await carregar();
     } catch (e: any) { toast.error(e.message); }
     setOcupado(false);
   };
 
+  const fila = aba === "provas" ? filaProvas : filaFeedback;
   const pendentes = (fila || []).filter((i) => !i.feita);
+  const feedbackCompleto = PERGUNTAS_FEEDBACK.every((p) => aval[p.id]) && !!aval.invencao;
+  const temFeedback = (filaFeedback?.length || 0) > 0;
+  const temProvas = (filaProvas?.length || 0) > 0;
+
   return (
     <main className="mx-auto max-w-2xl space-y-4 p-4">
       <h1 className="text-xl font-semibold">Correção às cegas</h1>
       <p className="text-sm text-muted-foreground">
-        Dê a sua nota a cada resposta com base no enunciado e na referência. Você não vê quem escreveu nem nota de ninguém, e a sua nota não altera a nota do aluno: ela é usada só na pesquisa.
+        Você não vê quem escreveu nem nota de ninguém, e o que você registra não altera nenhuma nota ou texto de aluno: é usado só na pesquisa.
       </p>
       {erro && <p className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">{erro}</p>}
-      {!erro && fila === null && <p className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Carregando…</p>}
+      {!erro && filaProvas === null && <p className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Carregando…</p>}
 
-      {!aberto && fila && (
-        <div className="space-y-2">
-          <p className="text-sm">{pendentes.length} para corrigir, {fila.length - pendentes.length} já corrigida(s).</p>
-          {fila.map((i) => (
+      {!aberto && filaProvas && (
+        <div className="space-y-3">
+          <div className="flex gap-2">
+            <Button size="sm" variant={aba === "provas" ? "default" : "outline"} onClick={() => setAba("provas")}>Provas ({temProvas ? filaProvas.filter((i) => !i.feita).length : 0})</Button>
+            <Button size="sm" variant={aba === "feedback" ? "default" : "outline"} onClick={() => setAba("feedback")}>Feedback da anamnese ({temFeedback ? (filaFeedback || []).filter((i) => !i.feita).length : 0})</Button>
+          </div>
+          <p className="text-sm">{pendentes.length} para avaliar, {(fila || []).length - pendentes.length} já feita(s).</p>
+          {(fila || []).map((i) => (
             <div key={i.id} className="flex items-center justify-between rounded-md border p-2.5 text-sm">
-              <span>Resposta {i.numero}{i.feita ? " (corrigida)" : ""}</span>
-              {!i.feita && <Button size="sm" variant="outline" disabled={ocupado} onClick={() => abrir(i.id)}>Corrigir</Button>}
+              <span>{aba === "provas" ? "Resposta" : "Feedback"} {i.numero}{i.feita ? " (feita)" : ""}</span>
+              {!i.feita && <Button size="sm" variant="outline" disabled={ocupado} onClick={() => abrir(i.id)}>Abrir</Button>}
             </div>
           ))}
         </div>
       )}
 
-      {aberto && (
+      {aberto && aba === "provas" && (
         <div className="space-y-4">
           <div><Label className="text-xs uppercase">Enunciado</Label><p className="mt-1 whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{aberto.enunciado}</p></div>
           {aberto.referencia.length === 0
@@ -87,6 +117,46 @@ export default function CorretorPesquisa() {
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setAberto(null)} disabled={ocupado}>Voltar</Button>
             <Button onClick={gravar} disabled={ocupado || nota.trim() === ""}>Gravar nota</Button>
+          </div>
+        </div>
+      )}
+
+      {aberto && aba === "feedback" && (
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">Avalie o texto abaixo, escrito por uma IA a partir das anotações do professor e do roteiro do paciente. Você não sabe qual IA o escreveu.</p>
+          <div><Label className="text-xs uppercase">Pontos fortes anotados pelo professor</Label><p className="mt-1 whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{aberto.pontos_fortes || "(nenhum)"}</p></div>
+          <div><Label className="text-xs uppercase">Oportunidades de melhoria anotadas pelo professor</Label><p className="mt-1 whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{aberto.oportunidades || "(nenhuma)"}</p></div>
+          {aberto.destaques.length > 0 && (
+            <div><Label className="text-xs uppercase">Destaques das notas (0 a 4)</Label>
+              <ul className="mt-1 list-disc pl-5 text-sm">{aberto.destaques.map((d: any, i: number) => <li key={i}>{d.criterio}: {d.nota}</li>)}</ul></div>
+          )}
+          <details className="rounded-md border p-3 text-sm"><summary className="cursor-pointer font-medium">Roteiro do paciente (para conferir as ausências)</summary>
+            <p className="mt-2 whitespace-pre-wrap text-xs">{aberto.roteiro || "(não disponível)"}</p></details>
+          <div><Label className="text-xs uppercase">Feedback {aberto.numero} (texto da IA)</Label><p className="mt-1 whitespace-pre-wrap rounded-md border-l-4 p-3 text-sm">{aberto.texto}</p></div>
+
+          {PERGUNTAS_FEEDBACK.map((p) => (
+            <div key={p.id} className="space-y-1.5">
+              <Label>{p.texto}</Label>
+              <p className="text-xs text-muted-foreground">{p.ajuda}</p>
+              <div className="flex gap-1">{[1, 2, 3, 4, 5].map((n) => (
+                <Button key={n} type="button" size="sm" className="h-8 w-8 p-0" variant={aval[p.id] === n ? "default" : "outline"} onClick={() => setAval((a) => ({ ...a, [p.id]: n }))}>{n}</Button>
+              ))}</div>
+            </div>
+          ))}
+          <div className="space-y-1.5">
+            <Label>Invenção</Label>
+            <p className="text-xs text-muted-foreground">O texto afirma fato, fala, conduta ou medicamento que não está nas anotações nem no roteiro?</p>
+            <div className="flex gap-1">{[["nenhuma", "Nenhuma"], ["leve", "Leve"], ["grave", "Grave"]].map(([v, r]) => (
+              <Button key={v} type="button" size="sm" variant={aval.invencao === v ? "default" : "outline"} onClick={() => setAval((a) => ({ ...a, invencao: v }))}>{r}</Button>
+            ))}</div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="com">Comentário (opcional)</Label>
+            <Textarea id="com" rows={3} value={aval.comentario || ""} onChange={(e) => setAval((a) => ({ ...a, comentario: e.target.value }))} />
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setAberto(null)} disabled={ocupado}>Voltar</Button>
+            <Button onClick={gravar} disabled={ocupado || !feedbackCompleto}>Gravar avaliação</Button>
           </div>
         </div>
       )}

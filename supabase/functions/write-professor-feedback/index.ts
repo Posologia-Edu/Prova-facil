@@ -160,7 +160,11 @@ Escreva agora o feedback geral e retorne o JSON.`;
     if (braco) {
       const gravou = await logAiOutput({
         module: "anamnese_feedback", functionName: "write-professor-feedback", refTable: "simulation_rounds", refId: String(round_id), actorUserId: userId,
-        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, output: { feedback, acrescentado, divergencias, _braco: braco },
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, output: {
+          feedback, acrescentado, divergencias, _braco: braco,
+          // O que a IA viu (sem nome de aluno): permite ao avaliador cego conferir fidelidade, ausências e invenção.
+          _entrada: { pontos_fortes: fortes, oportunidades: melhorias, destaques: destaques.map((d) => ({ criterio: d.criterio, nota: d.nota })), roteiro: String(roteiro_texto || "").trim().slice(0, 15000) },
+        },
       });
       if (!gravou) return json({ error: "Não foi possível guardar o registro da pesquisa. Tente de novo." }, 500);
     }

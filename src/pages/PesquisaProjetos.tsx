@@ -444,7 +444,7 @@ function CorretoresCard({ projectId, corretores, onChange }: { projectId: string
       <CardHeader><CardTitle className="text-base">Segunda corretora (link pessoal)</CardTitle></CardHeader>
       <CardContent className="space-y-3">
         <p className="text-xs text-muted-foreground">
-          Quem tem o link corrige às cegas, sem login, as dissertativas da subamostra comum das provas, só de alunos que aceitaram o termo. Não vê nome, nota da IA nem a sua, e não altera nenhuma nota real. O link aparece uma única vez.
+          Quem tem o link trabalha às cegas, sem login, só com alunos que aceitaram o termo: corrige as dissertativas da subamostra comum das provas e avalia, sem saber qual IA escreveu, o texto bruto do feedback da anamnese (até 30 por turma, a mesma amostra para todos os links). Não vê nome nem nota de ninguém e não altera nada real. Para a avaliação em dupla, gere dois links. O link aparece uma única vez.
         </p>
         {corretores.map((c) => (
           <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5 text-sm">
