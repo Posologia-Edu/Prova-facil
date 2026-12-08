@@ -6781,6 +6781,60 @@ export type Database = {
           },
         ]
       }
+      research_correcoes: {
+        Row: {
+          confirmed_at: string | null
+          created_at: string
+          grader_user_id: string | null
+          id: string
+          nota_antes_em: string | null
+          nota_antes_ia: number | null
+          nota_final: number | null
+          opened_at: string | null
+          peeked: boolean
+          revealed_at: string | null
+          role: string
+          sorteio_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          confirmed_at?: string | null
+          created_at?: string
+          grader_user_id?: string | null
+          id?: string
+          nota_antes_em?: string | null
+          nota_antes_ia?: number | null
+          nota_final?: number | null
+          opened_at?: string | null
+          peeked?: boolean
+          revealed_at?: string | null
+          role?: string
+          sorteio_id: string
+        }
+        Update: {
+          confirmed_at?: string | null
+          created_at?: string
+          grader_user_id?: string | null
+          id?: string
+          nota_antes_em?: string | null
+          nota_antes_ia?: number | null
+          nota_final?: number | null
+          opened_at?: string | null
+          peeked?: boolean
+          revealed_at?: string | null
+          role?: string
+          sorteio_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_correcoes_sorteio_id_fkey"
+            columns: ["sorteio_id"]
+            isOneToOne: false
+            referencedRelation: "research_sorteios"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_covariates: {
         Row: {
           ai_use: string | null
@@ -6861,6 +6915,51 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "research_events_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_experiments: {
+        Row: {
+          arms: string[]
+          block_size: number
+          created_at: string
+          id: string
+          kind: string
+          module: string
+          project_id: string
+          seed: string
+          subsample_pct: number
+        }
+        ComputedFields: never
+        Insert: {
+          arms: string[]
+          block_size?: number
+          created_at?: string
+          id?: string
+          kind: string
+          module: string
+          project_id: string
+          seed: string
+          subsample_pct?: number
+        }
+        Update: {
+          arms?: string[]
+          block_size?: number
+          created_at?: string
+          id?: string
+          kind?: string
+          module?: string
+          project_id?: string
+          seed?: string
+          subsample_pct?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_experiments_project_id_fkey"
             columns: ["project_id"]
             isOneToOne: false
             referencedRelation: "research_projects"
@@ -7056,6 +7155,60 @@ export type Database = {
           updated_at?: string
         }
         Relationships: []
+      }
+      research_sorteios: {
+        Row: {
+          arm: string
+          class_id: string | null
+          created_at: string
+          experiment_id: string
+          id: string
+          module: string
+          origem: string
+          project_id: string
+          ref_id: string
+          ref_table: string
+          seq: number | null
+          stratum: string
+        }
+        ComputedFields: never
+        Insert: {
+          arm: string
+          class_id?: string | null
+          created_at?: string
+          experiment_id: string
+          id?: string
+          module: string
+          origem: string
+          project_id: string
+          ref_id: string
+          ref_table: string
+          seq?: number | null
+          stratum: string
+        }
+        Update: {
+          arm?: string
+          class_id?: string | null
+          created_at?: string
+          experiment_id?: string
+          id?: string
+          module?: string
+          origem?: string
+          project_id?: string
+          ref_id?: string
+          ref_table?: string
+          seq?: number | null
+          stratum?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_sorteios_experiment_id_fkey"
+            columns: ["experiment_id"]
+            isOneToOne: false
+            referencedRelation: "research_experiments"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       research_synthetic_runs: {
         Row: {
