@@ -572,7 +572,7 @@ export default function SimulationJoin() {
     setFeedbackAiLoading(true);
     try {
       const { data, error } = await supabase.functions.invoke("write-professor-feedback", {
-        body: { room_id: room?.id, access_code: room?.access_code, participant_id: participant?.id, pontos_fortes, oportunidades, criterios, roteiro_texto },
+        body: { room_id: room?.id, access_code: room?.access_code, participant_id: participant?.id, round_id: activeRound?.id, pontos_fortes, oportunidades, criterios, roteiro_texto },
       });
       if (error || data?.error) throw new Error(data?.error || error?.message || "Falha ao chamar a IA");
       setFeedback(data.feedback);

@@ -7,6 +7,8 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { adminClient, getUserId, ownsRoom, roomCodeMatches, forbidden } from "../_shared/auth-guard.ts";
 import { REGRAS_DE_VOZ } from "../_shared/feedback-voz.ts";
+import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
+import { experimentoDaAtividade, sortearItem } from "../_shared/experimento-correcao.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -44,7 +46,7 @@ Responda EXCLUSIVAMENTE com JSON válido, sem markdown:
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
-    const { room_id, access_code, participant_id, pontos_fortes, oportunidades, criterios, roteiro_texto } = await req.json();
+    const { room_id, access_code, participant_id, round_id, pontos_fortes, oportunidades, criterios, roteiro_texto } = await req.json();
     if (!room_id) return json({ error: "Sala não informada" }, 400);
 
     // Dono da sala (logado) ou professor da sala (PIN + participante com papel de professor).
@@ -86,12 +88,36 @@ ${String(roteiro_texto || "").trim().slice(0, 15000) || "(não disponível)"}
 
 Escreva agora o feedback geral e retorne o JSON.`;
 
+    // Experimento de pesquisa (E6): qual IA escreve o feedback desta rodada é sorteado no servidor e fica oculto ao professor.
+    // O sorteio é por rodada (cada rodada tem um aluno-profissional) e vale para a turma toda; o provedor sorteado é forçado,
+    // sem cair no outro se falhar: o professor tenta de novo e a rodada continua com o mesmo provedor.
+    let braco: "anthropic" | "google" | null = null;
+    if (typeof round_id === "string" && /^[0-9a-f-]{36}$/i.test(round_id)) {
+      const db = adminClient();
+      const { data: rodada } = await db.from("simulation_rounds").select("id, room_id, created_at").eq("id", round_id).eq("room_id", room_id).maybeSingle();
+      if (rodada) {
+        const { data: links } = await db.from("class_activity_links").select("class_id").eq("activity_type", "simulation_anamnese").eq("activity_id", room_id);
+        const classId: string | null = links?.[0]?.class_id || null;
+        const exp = classId ? await experimentoDaAtividade(db, { classId, modulo: "anamnese", kind: "feedback", atividadeEm: rodada.created_at || new Date().toISOString() }) : null;
+        if (exp && classId) {
+          try {
+            const sorteio = await sortearItem(db, exp, { refTable: "simulation_rounds", refId: rodada.id, classId, stratum: `${userId || participant_id}:${classId}` });
+            braco = sorteio.arm === "anthropic" ? "anthropic" : "google";
+          } catch {
+            return json({ error: "Não foi possível sortear a IA da pesquisa para este feedback. Tente de novo." }, 500);
+          }
+        }
+      }
+    }
+
     // 429 (limite de taxa do Google): até 3 novas tentativas, esperando o Retry-After ou 8, 16 e 32 s.
     let response: Response | null = null;
+    let aiMeta: AiMeta = {};
     for (let attempt = 0; attempt <= 3; attempt++) {
-      ({ response } = await callAiWithFallback(
+      ({ response, ...aiMeta } = await callAiWithFallback(
         {
           model: "google/gemini-2.5-flash",
+          ...(braco ? { route: braco, noFallback: true } : {}),
           temperature: 0.5,
           messages: [{ role: "system", content: SYSTEM }, { role: "user", content: userMsg }],
         },
@@ -129,6 +155,15 @@ Escreva agora o feedback geral e retorne o JSON.`;
       feedback = content.trim(); // a IA devolveu só o texto
     }
     if (!feedback) return json({ error: "A IA devolveu um texto vazio. Tente de novo." }, 502);
+
+    // Registro de pesquisa: o texto BRUTO da IA, o provedor e o modelo (o texto final editado fica na resposta do professor).
+    if (braco) {
+      const gravou = await logAiOutput({
+        module: "anamnese_feedback", functionName: "write-professor-feedback", refTable: "simulation_rounds", refId: String(round_id), actorUserId: userId,
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, output: { feedback, acrescentado, divergencias, _braco: braco },
+      });
+      if (!gravou) return json({ error: "Não foi possível guardar o registro da pesquisa. Tente de novo." }, 500);
+    }
     return json({ feedback, acrescentado, divergencias });
   } catch (e) {
     console.error("write-professor-feedback error:", e);
