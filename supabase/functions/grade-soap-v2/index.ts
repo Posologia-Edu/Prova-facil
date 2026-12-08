@@ -6,6 +6,7 @@ import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { lerJuiz2, podeSegundoJuiz, ultimaSaida } from "../_shared/research-juiz2.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
+import { situacaoCadeia } from "../_shared/experimento-cadeia.ts";
 import { registroDaAnamnese, indiceDoCaso } from "../_shared/soap-vp.ts";
 
 const corsHeaders = {
@@ -109,7 +110,7 @@ serve(async (req) => {
 
     // 1) A resposta do SOAP e a sala (só o dono da sala corrige).
     const { data: resp } = await db.from("soap_responses")
-      .select("id, room_id, participant_id, form_id, answers_json, target_participant_id, ai_feedback_json")
+      .select("id, room_id, participant_id, form_id, answers_json, target_participant_id, ai_feedback_json, submitted_at")
       .eq("id", response_id).maybeSingle();
     if (!resp) return json({ error: "Resposta não encontrada" }, 404);
     if (resp.target_participant_id) return json({ error: "Esta resposta é uma avaliação entre pares, não um SOAP" }, 400);
@@ -120,6 +121,18 @@ serve(async (req) => {
 
     const { data: anteriorRow } = await db.from("soap_v2_avaliacoes").select("confirmada").eq("response_id", response_id).maybeSingle();
     if (anteriorRow?.confirmada && !force && !juiz2) return json({ error: "Esta resposta já tem nota confirmada.", code: "confirmed" }, 409);
+
+    // Experimento de pesquisa (correção às cegas x com a IA): decide o braço desta resposta antes de qualquer coisa.
+    // Depois que a IA foi revelada (cego) ou a nota confirmada, a sugestão não é refeita: a original fica preservada.
+    let sit: Awaited<ReturnType<typeof situacaoCadeia>> = null;
+    if (!juiz2) {
+      try { sit = await situacaoCadeia(db, "soap", resp, userId, true); } catch (e) {
+        return json({ error: "Não foi possível sortear o braço da pesquisa para esta correção. Tente de novo." }, 500);
+      }
+      if (sit && (sit.corr?.revealed_at || sit.corr?.confirmed_at)) {
+        return json({ error: "Esta correção faz parte de um experimento de pesquisa e já foi revelada ou confirmada: a sugestão da IA não é refeita.", code: "experimento" }, 409);
+      }
+    }
 
     // 2) O formulário SOAP e o aluno.
     const { data: soapForm } = await db.from("soap_forms").select("content_json").eq("id", resp.form_id).maybeSingle();
@@ -330,6 +343,17 @@ Pontue agora e retorne o JSON.`;
       return json({ juiz2: true, nota_sugerida: sugerida, provider: aiMeta.provider, model: aiMeta.model });
     }
 
+
+    // Braço cego: a sugestão fica SÓ no registro de pesquisa (ai_outputs) e nada vai à tela nem às colunas de nota.
+    if (sit?.sort.arm === "cego") {
+      const gravou = await logAiOutput({
+        module: "soap_v2", functionName: "grade-soap-v2", refTable: "soap_responses", refId: String(response_id), actorUserId: userId,
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", rubric: criterios, output: { ...parsed, _avaliacao: avaliacao, _nota: sugerida },
+      });
+      if (!gravou) return json({ error: "Não foi possível guardar a sugestão da IA no registro de pesquisa. Tente de novo." }, 500);
+      return json({ cego: true });
+    }
+
     // O detalhe (auditoria, iceberg, justificativas...) vai para a tabela PRIVADA, que o navegador do aluno não lê.
     // Em soap_responses (legível por anon) fica só a nota sugerida e a marca da versão.
     const { error: privErr } = await db.from("soap_v2_avaliacoes").upsert({
@@ -341,7 +365,7 @@ Pontue agora e retorne o JSON.`;
 
     await logAiOutput({
       module: "soap_v2", functionName: "grade-soap-v2", refTable: "soap_responses", refId: String(response_id), actorUserId: userId,
-      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", rubric: criterios, output: parsed,
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "soap_v2", rubric: criterios, output: { ...parsed, _avaliacao: avaliacao, _nota: sugerida },
     });
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {

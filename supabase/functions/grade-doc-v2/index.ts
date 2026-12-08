@@ -5,6 +5,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput, type AiMeta } from "../_shared/ai-output-log.ts";
 import { lerJuiz2, podeSegundoJuiz, ultimaSaida } from "../_shared/research-juiz2.ts";
+import { situacaoCadeia } from "../_shared/experimento-cadeia.ts";
 import { adminClient, getUserId, ownsRoom, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 
 const corsHeaders = {
@@ -101,6 +102,18 @@ serve(async (req) => {
 
     const { data: anterior } = await db.from("documentation_v2_avaliacoes").select("confirmada").eq("response_id", response_id).maybeSingle();
     if (anterior?.confirmada && !force && !juiz2) return json({ error: "Esta resposta já tem nota confirmada.", code: "confirmed" }, 409);
+
+    // Experimento de pesquisa (correção às cegas x com a IA): decide o braço desta resposta antes de qualquer coisa.
+    // Depois que a IA foi revelada (cego) ou a nota confirmada, a sugestão não é refeita: a original fica preservada.
+    let sit: Awaited<ReturnType<typeof situacaoCadeia>> = null;
+    if (!juiz2) {
+      try { sit = await situacaoCadeia(db, "doc", resp, userId, true); } catch (e) {
+        return json({ error: "Não foi possível sortear o braço da pesquisa para esta correção. Tente de novo." }, 500);
+      }
+      if (sit && (sit.corr?.revealed_at || sit.corr?.confirmed_at)) {
+        return json({ error: "Esta correção faz parte de um experimento de pesquisa e já foi revelada ou confirmada: a sugestão da IA não é refeita.", code: "experimento" }, 409);
+      }
+    }
 
     const { data: caso } = await db.from("documentation_clinical_cases").select("id, title, caso_json").eq("id", resp.clinical_case_id).maybeSingle();
     const { data: priv } = await db.from("documentation_v2_privado").select("referencia, gabarito").eq("case_id", resp.clinical_case_id).maybeSingle();
@@ -241,6 +254,17 @@ Pontue agora e retorne o JSON.`;
       return json({ juiz2: true, nota_sugerida: sugerida, provider: aiMeta.provider, model: aiMeta.model });
     }
 
+
+    // Braço cego: a sugestão fica SÓ no registro de pesquisa (ai_outputs) e nada vai à tela nem às colunas de nota.
+    if (sit?.sort.arm === "cego") {
+      const gravou = await logAiOutput({
+        module: "doc_v2", functionName: "grade-doc-v2", refTable: "documentation_v2_respostas", refId: String(response_id), actorUserId: userId,
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "doc_v2", rubric: criterios, output: { ...parsed, _avaliacao: avaliacao, _nota: sugerida, _avisos: avisos },
+      });
+      if (!gravou) return json({ error: "Não foi possível guardar a sugestão da IA no registro de pesquisa. Tente de novo." }, 500);
+      return json({ cego: true });
+    }
+
     const { error: privErr } = await db.from("documentation_v2_avaliacoes").upsert({
       response_id, room_id: resp.room_id, dados: avaliacao, nota: sugerida, confirmada: false, liberada: false, updated_at: new Date().toISOString(),
     }, { onConflict: "response_id" });
@@ -248,7 +272,7 @@ Pontue agora e retorne o JSON.`;
 
     await logAiOutput({
       module: "doc_v2", functionName: "grade-doc-v2", refTable: "documentation_v2_respostas", refId: String(response_id), actorUserId: userId,
-      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "doc_v2", rubric: criterios, output: { ...parsed, _avisos: avisos },
+      meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "doc_v2", rubric: criterios, output: { ...parsed, _avisos: avisos, _avaliacao: avaliacao, _nota: sugerida },
     });
     return json({ avaliacao, nota_sugerida: sugerida });
   } catch (e) {

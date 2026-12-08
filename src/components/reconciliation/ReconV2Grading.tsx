@@ -15,6 +15,9 @@ import { computeFormScore, type FormField } from "@/components/forms/types";
 import { notaFinalReconV2 } from "@/lib/recon-v2-nota";
 import { reconciliationV2PeerTemplate } from "@/lib/form-templates/pharmacy-reconciliation-v2";
 import { ROTULO_DECISAO, ROTULO_DISCREPANCIA, ROTULO_RISCO, type DecisaoPrescritor, type TipoDiscrepancia, type Risco } from "@/lib/recon-v2";
+import { useCorrecaoCadeia } from "@/hooks/use-correcao-cadeia";
+import { confirmarCadeia, gravarCegoCadeia } from "@/lib/pesquisa-correcao";
+import { AvisoCorrecaoCadeia, ComparacaoIA } from "@/components/pesquisa/AvisoCorrecaoCadeia";
 import { RECON_V2_CRITERIOS, criticasEmRisco, type AvaliacaoReconV2 } from "@/lib/recon-v2-rubrica";
 
 type Props = {
@@ -38,6 +41,7 @@ export default function ReconV2Grading({ roomId, response, onSaved }: Props) {
   const [lendo, setLendo] = useState(true);
   const [carregando, setCarregando] = useState(false);
   const [salvando, setSalvando] = useState(false);
+  const { estado, setEstado, cego } = useCorrecaoCadeia("recon", response.id);
 
   useEffect(() => {
     let vivo = true;
@@ -92,6 +96,11 @@ export default function ReconV2Grading({ roomId, response, onSaved }: Props) {
         },
       });
       if (error || data?.error) throw new Error(data?.error || error?.message || "Falha ao chamar a IA");
+      if (data?.cego) {
+        setEstado((e) => (e ? { ...e, ia_pronta: true } : e));
+        toast({ title: "A IA corrigiu (oculta)", description: "A sugestão aparece depois que você gravar a sua pontuação." });
+        return;
+      }
       const av = data.avaliacao as AvaliacaoReconV2;
       setDados(av); setRespostas(av.respostas || {}); setComentario(av.comentario || "");
       setConfirmada(false); setLiberada(false);
@@ -102,6 +111,22 @@ export default function ReconV2Grading({ roomId, response, onSaved }: Props) {
     } finally {
       setCarregando(false);
     }
+  };
+
+
+  // Braço cego (pesquisa): grava a pontuação antes de ver a IA; a sugestão é revelada em seguida.
+  const gravarCego = async () => {
+    setSalvando(true);
+    try {
+      const r = await gravarCegoCadeia("recon", response.id, respostas, Math.round(nota * 100) / 100, comentario);
+      const av = r.avaliacao as AvaliacaoReconV2;
+      setDados(av); setRespostas(av.respostas || {}); setComentario(av.comentario || ""); setConfirmada(false); setLiberada(false);
+      setEstado((e) => (e ? { ...e, revelada: true } : e));
+      toast({ title: "Pontuação gravada", description: "A sugestão da IA apareceu: compare, ajuste e confirme a nota final." });
+      onSaved();
+    } catch (e) {
+      toast({ title: "Não foi possível gravar", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+    } finally { setSalvando(false); }
   };
 
   const confirmar = async () => {
@@ -131,6 +156,9 @@ Confirmar mesmo assim?`)) return;
     const erro = e1 || e2;
     if (erro) { toast({ title: "Erro ao salvar a nota", description: erro.message, variant: "destructive" }); return; }
     setDados(avaliacao); setConfirmada(true);
+    if (estado?.experimento) {
+      try { await confirmarCadeia("recon", response.id, respostas, nota2); } catch (e) { toast({ title: "A nota foi salva, mas o registro da pesquisa falhou", description: e instanceof Error ? e.message : String(e), variant: "destructive" }); }
+    }
     toast({ title: "Nota da reconciliação confirmada", description: `${nota2.toFixed(2).replace(".", ",")} de 10` });
     onSaved();
   };
@@ -152,6 +180,8 @@ Confirmar mesmo assim?`)) return;
           : dados ? <StatusBadge tone="warn">Sugestão da IA, falta confirmar</StatusBadge>
           : <StatusBadge tone="warn">{lendo ? "Carregando..." : "Ainda não corrigido"}</StatusBadge>}
       </div>
+
+      <AvisoCorrecaoCadeia estado={estado} cego={cego} />
 
       <div className="flex justify-end">
         <Button size="sm" variant="outline" onClick={corrigir} disabled={carregando} className="gap-1.5">
@@ -261,9 +291,11 @@ Confirmar mesmo assim?`)) return;
         />
         <Textarea value={comentario} onChange={(e) => setComentario(e.target.value)} rows={8} />
       </div>
+      <ComparacaoIA dados={dados} criterios={RECON_V2_CRITERIOS as any} respostas={respostas} />
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-sm">Nota da rubrica: {nota.toFixed(2).replace(".", ",")}/10</span>
-        <Button size="sm" onClick={confirmar} disabled={salvando || Object.keys(respostas).length === 0}>{confirmada ? "Atualizar nota" : "Confirmar nota"}</Button>
+        {cego ? <Button size="sm" onClick={gravarCego} disabled={salvando || carregando || !estado?.ia_pronta || Object.keys(respostas).length === 0}>Gravar minha pontuação e ver a IA</Button> : <Button size="sm" onClick={confirmar} disabled={salvando || Object.keys(respostas).length === 0}>{confirmada ? "Atualizar nota" : "Confirmar nota"}</Button>}
       </div>
 
       <p className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">

@@ -12,6 +12,9 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import FormRenderer from "@/components/forms/FormRenderer";
 import FormAnswersView from "@/components/forms/FormAnswersView";
 import { computeFormScore, type FormField } from "@/components/forms/types";
+import { useCorrecaoCadeia } from "@/hooks/use-correcao-cadeia";
+import { confirmarCadeia, gravarCegoCadeia } from "@/lib/pesquisa-correcao";
+import { AvisoCorrecaoCadeia, ComparacaoIA } from "@/components/pesquisa/AvisoCorrecaoCadeia";
 import { SOAP_V2_CRITERIOS, type AvaliacaoSoapV2 } from "@/lib/soap-v2-rubrica";
 
 type Props = {
@@ -40,6 +43,7 @@ export function SoapV2Grading({ roomId, response, soapFields, onSaved }: Props) 
   const [lendo, setLendo] = useState(true);
   const [carregando, setCarregando] = useState(false);
   const [salvando, setSalvando] = useState(false);
+  const { estado, setEstado, cego } = useCorrecaoCadeia("soap", response.id);
 
   // Troca de aluno: recarrega o que está salvo para aquela resposta.
   useEffect(() => {
@@ -77,6 +81,11 @@ export function SoapV2Grading({ roomId, response, soapFields, onSaved }: Props) 
         },
       });
       if (error || data?.error) throw new Error(data?.error || error?.message || "Falha ao chamar a IA");
+      if (data?.cego) {
+        setEstado((e) => (e ? { ...e, ia_pronta: true } : e));
+        toast({ title: "A IA corrigiu (oculta)", description: "A sugestão aparece depois que você gravar a sua pontuação." });
+        return;
+      }
       const av = data.avaliacao as AvaliacaoSoapV2;
       setDados(av);
       setRespostas(av.respostas || {});
@@ -90,6 +99,22 @@ export function SoapV2Grading({ roomId, response, soapFields, onSaved }: Props) 
     } finally {
       setCarregando(false);
     }
+  };
+
+
+  // Braço cego (pesquisa): grava a pontuação antes de ver a IA; a sugestão é revelada em seguida.
+  const gravarCego = async () => {
+    setSalvando(true);
+    try {
+      const r = await gravarCegoCadeia("soap", response.id, respostas, Math.round(nota * 100) / 100, comentario);
+      const av = r.avaliacao as AvaliacaoSoapV2;
+      setDados(av); setRespostas(av.respostas || {}); setComentario(av.comentario || ""); setConfirmada(false); setLiberada(false);
+      setEstado((e) => (e ? { ...e, revelada: true } : e));
+      toast({ title: "Pontuação gravada", description: "A sugestão da IA apareceu: compare, ajuste e confirme a nota final." });
+      onSaved();
+    } catch (e) {
+      toast({ title: "Não foi possível gravar", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+    } finally { setSalvando(false); }
   };
 
   const confirmar = async () => {
@@ -124,6 +149,9 @@ Confirmar mesmo assim?`)) return;
     }
     setDados(avaliacao);
     setConfirmada(true);
+    if (estado?.experimento) {
+      try { await confirmarCadeia("soap", response.id, respostas, nota2); } catch (e) { toast({ title: "A nota foi salva, mas o registro da pesquisa falhou", description: e instanceof Error ? e.message : String(e), variant: "destructive" }); }
+    }
     toast({ title: "Nota do SOAP confirmada", description: `${nota2.toFixed(2).replace(".", ",")} de 10` });
     onSaved();
   };
@@ -180,6 +208,7 @@ Confirmar mesmo assim?`)) return;
         </div>
       )}
 
+      <AvisoCorrecaoCadeia estado={estado} cego={cego} />
       <AjudaConfirmarIA />
       <FormRenderer fields={SOAP_V2_CRITERIOS} answers={respostas} onChange={setRespostas} showScores idPrefix={`sv-${response.id}-`} />
 
@@ -191,6 +220,8 @@ Confirmar mesmo assim?`)) return;
           ))}
         </div>
       )}
+
+      <ComparacaoIA dados={dados} criterios={SOAP_V2_CRITERIOS as any} respostas={respostas} />
 
       {dados && (dados.cobertura?.length || 0) > 0 && (
         <details className="rounded-lg border p-3 text-sm">
@@ -253,9 +284,11 @@ Confirmar mesmo assim?`)) return;
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-sm">Nota do SOAP: {nota.toFixed(2).replace(".", ",")}/10</span>
-        <Button size="sm" onClick={confirmar} disabled={salvando || Object.keys(respostas).length === 0}>
-          {confirmada ? "Atualizar nota" : "Confirmar nota"}
-        </Button>
+        {cego ? <Button size="sm" onClick={gravarCego} disabled={salvando || carregando || !estado?.ia_pronta || Object.keys(respostas).length === 0}>Gravar minha pontuação e ver a IA</Button> : (
+          <Button size="sm" onClick={confirmar} disabled={salvando || Object.keys(respostas).length === 0}>
+            {confirmada ? "Atualizar nota" : "Confirmar nota"}
+          </Button>
+        )}
       </div>
 
       <div className="flex items-start gap-2 rounded-lg border p-3">

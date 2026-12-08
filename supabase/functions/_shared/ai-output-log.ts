@@ -35,7 +35,7 @@ async function sha256(text: string): Promise<string> {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function logAiOutput(e: AiOutputEntry): Promise<void> {
+export async function logAiOutput(e: AiOutputEntry): Promise<boolean> {
   try {
     const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     const { error } = await db.from("ai_outputs").insert({
@@ -54,8 +54,10 @@ export async function logAiOutput(e: AiOutputEntry): Promise<void> {
       rubric: e.rubric ?? null,
       latency_ms: e.latencyMs ?? null,
     });
-    if (error) console.warn("ai_outputs:", error.message);
+    if (error) { console.warn("ai_outputs:", error.message); return false; }
+    return true;
   } catch (err) {
     console.warn("ai_outputs falhou:", (err as Error).message);
+    return false;
   }
 }
