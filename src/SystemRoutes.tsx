@@ -118,6 +118,7 @@ import VPResearch from "./pages/VPResearch";
 import Features from "./pages/Features";
 import PesquisaEducacional from "./pages/PesquisaEducacional";
 import CorretorPesquisa from "./pages/CorretorPesquisa";
+import PercepcaoFeedback from "./pages/PercepcaoFeedback";
 import PesquisaEducacionalModulo from "./pages/PesquisaEducacionalModulo";
 import PublicPricing from "./pages/PublicPricing";
 import PublicContact from "./pages/PublicContact";
@@ -602,6 +603,7 @@ export default function SystemRoutes() {
       <Route path="/docs" element={<Documentation />} />
       <Route path="/funcionalidades" element={<Features />} />
       <Route path="/corretor/:token" element={<CorretorPesquisa />} />
+      <Route path="/percepcao-feedback" element={<PercepcaoFeedback />} />
       <Route path="/pesquisa-educacional" element={<PesquisaEducacional />} />
       <Route path="/pesquisa-educacional/:slug" element={<PesquisaEducacionalModulo />} />
       <Route path="/planos" element={<PublicPricing />} />

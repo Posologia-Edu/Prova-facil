@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { Resend } from "https://esm.sh/resend@4.0.0";
 import { adminClient, forbidden, getUserId, ownsRoom, unauthorized } from "../_shared/auth-guard.ts";
+import { experimentoDaAtividade } from "../_shared/experimento-correcao.ts";
 
 // Tipo de sala -> tabelas. Só estas salas podem enviar relatório, e só para participantes delas.
 const SALAS: Record<string, { sala: string; participantes: string }> = {
@@ -46,7 +47,7 @@ serve(async (req) => {
     }
     const resend = new Resend(RESEND_API_KEY);
 
-    const { emails, pdfBase64, fileName, roomTitle, stageName, studentNames, roomId, roomKind } = await req.json();
+    const { emails, pdfBase64, fileName, roomTitle, stageName, studentNames, roomId, roomKind, siteUrl } = await req.json();
 
     // A sala tem que ser do usuário que chama, e os e-mails só podem ser de participantes dela (sem isso a função seria um relé de e-mail).
     const tabelas = typeof roomKind === "string" ? SALAS[roomKind] : undefined;
@@ -71,6 +72,19 @@ serve(async (req) => {
     const validos = new Set((partes || []).map((p: any) => String(p.student_email || "").trim().toLowerCase()).filter(Boolean));
 
     const namesText = Array.isArray(studentNames) && studentNames.length > 0 ? studentNames.join(" e ") : "Aluno(a)";
+    // Pesquisa (E6): se a sala da anamnese está num projeto com experimento de feedback, o e-mail convida o aluno a opinar.
+    let convitePesquisa = "";
+    if (roomKind === "simulation" && typeof siteUrl === "string" && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(siteUrl)) {
+      try {
+        const db = adminClient();
+        const { data: links } = await db.from("class_activity_links").select("class_id").eq("activity_type", "simulation_anamnese").eq("activity_id", roomId);
+        const classId = links?.[0]?.class_id;
+        const exp = classId ? await experimentoDaAtividade(db, { classId, modulo: "anamnese", kind: "feedback", atividadeEm: new Date().toISOString() }) : null;
+        if (exp) {
+          convitePesquisa = `<p>Se você participa da pesquisa, conte em 1 minuto o que achou do feedback: <a href="${escapeHtml(siteUrl)}/percepcao-feedback">responder</a>. Você vai precisar do PIN da sala e do seu e-mail. Responder não muda a sua nota.</p>`;
+        }
+      } catch (e) { console.warn("convite de pesquisa:", e); }
+    }
     const safeStageName = escapeHtml(stageName || "Simulação");
     const safeRoomTitle = escapeHtml(roomTitle || "Sala");
     const subject = `Relatório ${stageName || "Simulação"} — ${roomTitle || "Sala"}`;
@@ -84,6 +98,7 @@ serve(async (req) => {
           <p>Olá, <strong>${escapeHtml(namesText)}</strong>,</p>
           <p>Segue em anexo o relatório detalhado da etapa <strong>${safeStageName}</strong> da sala <strong>${safeRoomTitle}</strong>.</p>
           <p>O relatório traz suas notas, o parecer do professor e, quando houver, a correção item a item feita com apoio de inteligência artificial.</p>
+          ${convitePesquisa}
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
           <p style="font-size: 12px; color: #6b7280;">Este email foi enviado automaticamente pelo ProvaFácil.</p>
         </div>
