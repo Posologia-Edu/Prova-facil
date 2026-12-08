@@ -66,6 +66,9 @@ ${instr.length ? instr.join("\n") : "- nenhum instrumento aplicado."}
 - Anamnese: o par IA × docente cobre só o registro escrito. nota_humana é a pontuação que o docente confirmou; nota_ia é a sugestão da IA e fica vazia nas respostas pontuadas à mão ou corrigidas antes de a saída ser registrada por resposta.
 - Paciente Virtual: o segundo juiz (pares_ia_ia) tem duas escalas separadas: vp (IDCG, 1 a 5) e vp_nota (nota final, 0 a 10).
 - Provas: provas_sessoes e provas_respostas trazem acerto, pontos e a confiança por item (1 pouca, 2 média, 3 muita). A confiança só existe nas provas em que o docente ligou a opção e só em questões objetivas.
+- Experimento de correção (cego x assistido): correcoes.csv traz, por registro e por corretor, o braço sorteado, a nota antes de ver a IA, a nota final, a primeira sugestão da IA (nota_ia_original) e os horários. O sorteio vale para a turma toda; só entram registros de quem aceitou. A subamostra comum (origem = subamostra) é sempre cega e deve ser analisada à parte, porque o cegamento nela não foi sorteado. pares_docente_docente.csv traz a nota do docente e a do segundo corretor (por link) nessa subamostra.
+- Provas: nas dissertativas, pares_ia_humano.csv traz os pontos normalizados para 0 a 10 (nota_ia = primeira sugestão da IA; nota_humana = nota final do docente); provas_respostas.csv traz nota_ia, nota_docente e situacao_correcao.
+- Feedback da anamnese (E6): feedback_ia.csv traz o braço sorteado (Claude ou Gemini), o provedor que respondeu, as tentativas e a proporção de palavras do texto da IA mantidas no texto final do professor. feedback_avaliacoes.csv traz a avaliação cega por avaliador, e feedback_percepcao.csv a percepção do aluno. O professor e o aluno não sabiam qual IA escreveu, mas o estilo pode ter denunciado.
 - O modelo de IA de cada correção está em ia_registros.csv e em pares_ia_humano.csv (provedor, modelo, rubrica_versao).
 `;
 }
@@ -73,7 +76,7 @@ ${instr.length ? instr.join("\n") : "- nenhum instrumento aplicado."}
 export function scriptR(r: ExportResposta): string {
   const tem = (n: string) => !!r.tabelas[n]?.linhas.length;
   return `# Análises-base do projeto "${r.projeto.titulo}"
-# Rode com a pasta do pacote como diretório de trabalho. Pacotes: readr, dplyr, tidyr, irr, ggplot2.
+# Rode com a pasta do pacote como diretório de trabalho. Pacotes: readr, dplyr, tidyr, irr, lme4, ggplot2.
 suppressPackageStartupMessages({ library(readr); library(dplyr); library(tidyr) })
 ler <- function(f) if (file.exists(f)) read_csv(f, show_col_types = FALSE) else NULL
 
@@ -97,6 +100,39 @@ if (requireNamespace("irr", quietly = TRUE)) {
   }
 }
 # Atenção: linhas com ajustada_pelo_docente == FALSE podem ser aceite sem revisão; faça também a análise só com as ajustadas.
+` : ""}${tem("correcoes") ? `
+# 2b. Experimento de correção: o braço muda a nota final? (modelo misto; docente como efeito aleatório)
+cor <- ler("correcoes.csv") |> filter(papel == "principal", !is.na(nota_final), origem == "sorteio")
+if (nrow(cor) >= 10 && requireNamespace("lme4", quietly = TRUE)) {
+  cor <- cor |> mutate(nota_final_10 = ifelse(escala == "pontos", 10 * nota_final / pontos_max, nota_final),
+                       ia_10 = ifelse(escala == "pontos", 10 * nota_ia_original / pontos_max, nota_ia_original),
+                       dif_abs = abs(nota_final_10 - ia_10)) |> filter(!is.na(dif_abs))
+  # Quanto a nota final se afasta da IA em cada braço (esperado: menor no assistido, por ancoragem)
+  m <- lme4::lmer(dif_abs ~ braco + modulo + (1 | avaliador) + (1 | id_pesq), data = cor)
+  print(summary(m))
+}
+# Subamostra comum (sempre cega): confiabilidade entre os dois docentes
+dd <- ler("pares_docente_docente.csv")
+if (!is.null(dd) && nrow(dd) >= 5 && requireNamespace("irr", quietly = TRUE)) {
+  for (m in unique(dd$modulo)) {
+    d <- dd |> filter(modulo == m, !is.na(nota_docente1), !is.na(nota_docente2))
+    if (nrow(d) >= 5) { cat("\\nICC docente 1 x docente 2 (", m, ")\\n"); print(irr::icc(cbind(d$nota_docente1, d$nota_docente2), model = "twoway", type = "agreement", unit = "single")$value) }
+  }
+}
+` : ""}${tem("feedback_ia") ? `
+# 2c. Feedback da anamnese (E6): Claude x Gemini
+fb <- ler("feedback_ia.csv")
+print(fb |> group_by(braco) |> summarise(n = n(), mantidas_media = mean(palavras_mantidas, na.rm = TRUE), tentativas_media = mean(tentativas)))
+av <- ler("feedback_avaliacoes.csv")
+if (!is.null(av) && nrow(av) > 0) {
+  print(av |> group_by(braco) |> summarise(n = n(), across(c(fidelidade, ausencias, tom), mean)))
+  print(av |> count(braco, invencao))
+  # Concordância entre os avaliadores cegos (fidelidade)
+  largo <- av |> select(rodada_id, avaliador, fidelidade) |> pivot_wider(names_from = avaliador, values_from = fidelidade)
+  if (requireNamespace("irr", quietly = TRUE) && ncol(largo) >= 3) print(irr::icc(as.matrix(largo[, -1]), model = "twoway", type = "agreement", unit = "single")$value)
+}
+pc <- ler("feedback_percepcao.csv")
+if (!is.null(pc) && nrow(pc) > 0) print(pc |> group_by(braco) |> summarise(n = n(), across(c(descreveu, util, justo, motivou, mudaria), mean)))
 ` : ""}${tem("instrumentos_escores") ? `
 # 3. Instrumentos antes e depois (escore por aluno)
 esc <- ler("instrumentos_escores.csv")

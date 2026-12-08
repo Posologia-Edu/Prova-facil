@@ -15,7 +15,7 @@ import { ArrowLeft, FlaskConical, Loader2, Plus, ShieldAlert, ShieldCheck } from
 import { toast } from "sonner";
 import { saveAs } from "file-saver";
 import { montarZip, type ExportResposta } from "@/lib/pesquisa-export";
-import { concordancia, fmt, type ParNotas } from "@/lib/pesquisa-concordancia";
+import { concordancia, fmt, icBootstrap, type ParNotas } from "@/lib/pesquisa-concordancia";
 import { rascunhoMetodos } from "@/lib/pesquisa-metodos";
 
 const MODULOS: Record<string, string> = {
@@ -717,6 +717,26 @@ function ConcordanciaCard({ projectId }: { projectId: string }) {
     return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({ k, c: concordancia(v, /^vp ·/.test(k) ? 5 : 10) }));
   })();
 
+  // Efeito da condição do experimento de correção (cego x assistido), com ICC e intervalo por bootstrap
+  const porCondicao = (() => {
+    const m = new Map<string, ParNotas[]>();
+    const add = (k: string, a: number, b: number) => { if (Number.isFinite(a) && Number.isFinite(b)) m.set(k, [...(m.get(k) || []), { a, b }]); };
+    for (const p of humano) {
+      if (!p.braco) continue;
+      const sub = p.subamostra === true || p.subamostra === "true" ? " (subamostra comum)" : "";
+      add(`${p.modulo} · IA × docente final · ${p.braco}${sub}`, num(p.nota_ia), num(p.nota_humana));
+      if (p.braco === "cego") add(`${p.modulo} · IA × docente ANTES de ver a IA · cego${sub}`, num(p.nota_ia), num(p.nota_docente_antes_ia));
+    }
+    for (const p of linhasComoObjetos(dados?.tabelas.pares_docente_docente)) {
+      const pm = num(p.pontos_max);
+      const f = p.escala === "pontos" && pm > 0 ? 10 / pm : 1;
+      add(`${p.modulo} · docente 1 × docente 2 (subamostra cega)`, num(p.nota_docente1) * f, num(p.nota_docente2) * f);
+    }
+    return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({
+      k, c: concordancia(v), ic: icBootstrap(v, (x) => concordancia(x)?.icc ?? null),
+    }));
+  })();
+
   // Registros do módulo que ainda não passaram pelo segundo juiz
   const candidatos = (): string[] => {
     // Só conta como feito o registro que já passou pelo segundo juiz DESTE módulo (o IDCG e a nota final do Paciente Virtual são separados).
@@ -785,6 +805,22 @@ function ConcordanciaCard({ projectId }: { projectId: string }) {
                 <div className="overflow-x-auto rounded-md border"><Table>{cab}<TableBody>{grupos.map((g) => linhaTab(g.k, g.c))}</TableBody></Table></div>
               )}
             </div>
+            {porCondicao.length > 0 && (
+              <div>
+                <p className="mb-1 text-sm font-medium">Experimento de correção: cego × assistido</p>
+                <p className="mb-1 text-xs text-muted-foreground">Compare a concordância do docente com a IA nos dois braços. A linha "ANTES de ver a IA" mede a validade sem ancoragem. O intervalo do ICC é por bootstrap (1000 reamostragens, semente fixa). Notas das provas normalizadas para 0 a 10.</p>
+                <div className="overflow-x-auto rounded-md border"><Table>
+                  <TableHeader><TableRow><TableHead>Grupo</TableHead><TableHead>n</TableHead><TableHead>Viés</TableHead><TableHead>Erro abs.</TableHead><TableHead>ICC(2,1)</TableHead><TableHead>IC 95% do ICC</TableHead></TableRow></TableHeader>
+                  <TableBody>{porCondicao.map((g) => (
+                    <TableRow key={g.k}>
+                      <TableCell className="text-xs">{g.k}</TableCell><TableCell>{g.c?.n ?? "—"}</TableCell><TableCell>{fmt(g.c?.viesMedio)}</TableCell>
+                      <TableCell>{fmt(g.c?.erroAbsolutoMedio)}</TableCell><TableCell>{fmt(g.c?.icc)}</TableCell>
+                      <TableCell className="text-xs">{g.ic ? `${fmt(g.ic[0])} a ${fmt(g.ic[1])}` : "n pequeno"}</TableCell>
+                    </TableRow>
+                  ))}</TableBody>
+                </Table></div>
+              </div>
+            )}
             <div>
               <p className="mb-1 text-sm font-medium">IA × IA (segundo juiz)</p>
               {grupos2.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum segundo juiz rodado ainda.</p> : (

@@ -134,6 +134,10 @@ serve(async (req) => {
     // notas originais da IA no Júri (só as que o docente não editou), por sessão e papel
     const juriOriginal = new Map<string, number>();
     const paresIa: Record<string, unknown>[] = [];
+    // Registros incluídos (autor com aceite, depois do parecer) que podem entrar em experimento de correção
+    const incluidos = new Map<string, { modulo: string; id_pesq: string }>();
+    const pontosMaxDe = new Map<string, number>();
+    const pesqDaSessao = new Map<string, string>();
     const incluiAtividade = (modulo: string, quando: string | null, emails: string[]): boolean => {
       if (quando && new Date(quando) < corte) { contar(exclusoes, modulo, "antes_da_aprovacao_do_cep"); return false; }
       if (!grupoOk(emails)) { contar(exclusoes, modulo, emails.length > 1 ? "integrante_sem_aceite" : "sem_aceite_ou_revogado"); return false; }
@@ -305,7 +309,7 @@ serve(async (req) => {
           const p: any = porId.get(r.participant_id);
           if (!r.submitted_at || !p || !incluiAtividade("soap", quando(r), [norm(p.student_email)])) continue;
           const tipo = r.target_participant_id ? "avaliacao_colega" : "soap";
-          if (tipo === "soap") incl.push(r.id);
+          if (tipo === "soap") { incl.push(r.id); incluidos.set(`soap_responses:${r.id}`, { modulo: "soap", id_pesq: await pseudo(p.student_email) }); }
           addLinha(t, { resposta_id: r.id, sala_id: p.room_id, id_pesq: await pseudo(p.student_email), tipo, nota_ia: r.ai_score, nota_docente: r.admin_score, enviada_em: r.submitted_at, conteudo: incluirTexto ? texto(r.answers_json) : undefined });
           if (tipo === "soap" && r.ai_score != null) paresIa.push({ modulo: "soap", ref_id: r.id, id_pesq: await pseudo(p.student_email), nota_ia: r.ai_score, nota_humana: r.admin_score, ajustada_pelo_docente: r.admin_score != null && Number(r.admin_score) !== Number(r.ai_score), escala: "0-10" });
         }
@@ -329,6 +333,7 @@ serve(async (req) => {
           const dupla = partes.filter((p: any) => p.room_id === r.room_id && p.pair_index === r.pair_index && r.pair_index >= 0).map((p: any) => norm(p.student_email));
           if (!r.submitted_at || !incluiAtividade("recon", quando(r), dupla)) continue;
           incl.push(r.id);
+          incluidos.set(`reconciliation_responses:${r.id}`, { modulo: "recon", id_pesq: (await Promise.all(dupla.map(pseudo))).join("|") });
           const codigos = (await Promise.all(dupla.map(pseudo))).join("|");
           addLinha(t, { resposta_id: r.id, sala_id: r.room_id, dupla_pesq: codigos, nota_ia: r.ai_score, nota_docente: r.admin_score, enviada_em: r.submitted_at, conteudo: incluirTexto ? texto(r.answers_json) : undefined });
           if (r.ai_score != null) paresIa.push({ modulo: "recon", ref_id: r.id, id_pesq: codigos, nota_ia: r.ai_score, nota_humana: r.admin_score, ajustada_pelo_docente: r.admin_score != null && Number(r.admin_score) !== Number(r.ai_score), escala: "0-10" });
@@ -357,6 +362,7 @@ serve(async (req) => {
           const dupla = partes.filter((p: any) => p.room_id === r.room_id && p.pair_index === r.pair_index && r.pair_index >= 0).map((p: any) => norm(p.student_email));
           if (!r.submitted_at || !incluiAtividade("doc", quando(r), dupla)) continue;
           incl.push(r.id);
+          incluidos.set(`documentation_v2_respostas:${r.id}`, { modulo: "doc", id_pesq: (await Promise.all(dupla.map(pseudo))).join("|") });
           // deno-lint-ignore no-explicit-any
           const a: any = aval.get(r.id);
           const codigos = (await Promise.all(dupla.map(pseudo))).join("|");
@@ -430,6 +436,7 @@ serve(async (req) => {
           if (!incluiAtividade("prova", s.finished_at || s.started_at, [email])) continue;
           const exam = examDaPub.get(s.publication_id) as string;
           incl.push({ id: s.id, exam });
+          pesqDaSessao.set(s.id, await pseudo(email));
           addLinha(tSes, {
             sessao_id: s.id, prova_id: exam, id_pesq: await pseudo(email), situacao: s.status, iniciou_em: s.started_at, finalizou_em: s.finished_at,
             nota_total: s.total_score, nota_maxima: s.max_score, pediu_confianca: pediuConfianca.get(exam) ?? false,
@@ -437,7 +444,7 @@ serve(async (req) => {
         }
         tabelas.provas_sessoes = tSes;
         if (incl.length) {
-          const ans = await emBlocos(db, "student_answers", "session_id", incl.map((x) => x.id), "id, session_id, question_id, answer_text, answer_json, is_correct, points_earned, max_points, created_at");
+          const ans = await emBlocos(db, "student_answers", "session_id", incl.map((x) => x.id), "id, session_id, question_id, answer_text, answer_json, is_correct, points_earned, max_points, created_at, ai_score, teacher_score, grading_status");
           // deno-lint-ignore no-explicit-any
           const qs = await emBlocos(db, "question_bank", "id", [...new Set<string>(ans.map((a: any) => a.question_id))], "id, type");
           // deno-lint-ignore no-explicit-any
@@ -446,6 +453,7 @@ serve(async (req) => {
           const colsR: Record<string, string> = {
             resposta_id: "Id", sessao_id: "Sessão da prova", prova_id: "Prova", questao_id: "Questão do banco", tipo: "Tipo da questão",
             correta: "Acerto (vazio se ainda não corrigida ou corrigida à mão)", pontos: "Pontos obtidos", pontos_max: "Pontos possíveis",
+            nota_ia: "Nota da IA na própria resposta (dissertativa; vazia no braço cego até a revelação)", nota_docente: "Nota do docente (dissertativa)", situacao_correcao: "Situação da correção (pending, ai_blind, ai_assist, ai_graded, reviewed...)",
             confianca: "Confiança marcada pelo aluno: 1 pouca, 2 média, 3 muita. Vazio se a prova não pediu ou a questão não é objetiva",
             registrada_em: "Primeiro registro da resposta",
           };
@@ -457,9 +465,205 @@ serve(async (req) => {
               resposta_id: a.id, sessao_id: a.session_id, prova_id: exDe.get(a.session_id), questao_id: a.question_id, tipo: tipoDe.get(a.question_id) ?? "",
               correta: a.is_correct, pontos: a.points_earned, pontos_max: a.max_points, confianca: c === 1 || c === 2 || c === 3 ? c : "",
               registrada_em: a.created_at, resposta_texto: incluirTexto ? texto(a.answer_text) : undefined,
+              nota_ia: a.ai_score, nota_docente: a.teacher_score, situacao_correcao: a.grading_status,
             });
+            if (tipoDe.get(a.question_id) === "open_ended") {
+              incluidos.set(`student_answers:${a.id}`, { modulo: "prova", id_pesq: pesqDaSessao.get(a.session_id) || "" });
+              pontosMaxDe.set(a.id, Number(a.max_points) || 0);
+            }
           }
           tabelas.provas_respostas = tR;
+        }
+      }
+    }
+
+    if (pontosMaxDe.size) refsIa.push({ modulo: "prova", ids: [...pontosMaxDe.keys()] });
+
+    // ---- Experimentos de correção e de feedback (lotes 1 a 5) ------------------------------------------------------------
+    {
+      const { data: exps } = await db.from("research_experiments").select("id, module, kind, arms").eq("project_id", projectId);
+      if (exps?.length) {
+        // deno-lint-ignore no-explicit-any
+        const kindDe = new Map<string, string>(exps.map((e: any) => [e.id, e.kind]));
+        // deno-lint-ignore no-explicit-any
+        const sorts = await emBlocos(db, "research_sorteios", "experiment_id", exps.map((e: any) => e.id));
+        // deno-lint-ignore no-explicit-any
+        const corrs = sorts.length ? await emBlocos(db, "research_correcoes", "sorteio_id", sorts.map((s: any) => s.id)) : [];
+        const { data: cors } = await db.from("research_corretores").select("id, created_at").eq("project_id", projectId).order("created_at");
+        // deno-lint-ignore no-explicit-any
+        const codCor = new Map<string, string>((cors || []).map((c: any, i: number) => [c.id, `C${i + 1}`]));
+        const REF_TABELA: Record<string, string> = { prova: "student_answers", soap: "soap_responses", recon: "reconciliation_responses", doc: "documentation_v2_respostas" };
+        const MOD_IA: Record<string, string> = { prova: "prova", soap: "soap_v2", recon: "recon_v2", doc: "doc_v2" };
+
+        // ---- correção (provas e cadeia) ----
+        // deno-lint-ignore no-explicit-any
+        const sortCorr = sorts.filter((s: any) => kindDe.get(s.experiment_id) === "correcao" && incluidos.has(`${s.ref_table}:${s.ref_id}`));
+        if (sortCorr.length) {
+          // deno-lint-ignore no-explicit-any
+          const aiOut = await emBlocos(db, "ai_outputs", "ref_id", sortCorr.map((s: any) => s.ref_id));
+          // Primeira sugestão da IA (a original), por registro
+          // deno-lint-ignore no-explicit-any
+          const original = (s: any): number | null => {
+            // deno-lint-ignore no-explicit-any
+            const o = aiOut.filter((x: any) => x.ref_id === s.ref_id && x.module === MOD_IA[s.module]).sort((a: any, c: any) => String(a.created_at).localeCompare(String(c.created_at)))[0];
+            if (!o) return null;
+            if (s.module === "prova") { const v = Number(o.output?.score); return Number.isFinite(v) ? v : null; }
+            if (o.output?._nota != null && Number.isFinite(Number(o.output._nota))) return Number(o.output._nota);
+            return s.module === "doc" ? notaIaDeSaida(o.output, o.rubric) : null;
+          };
+          const tCor = novaTabela({
+            modulo: "prova, soap, recon ou doc", ref_id: "Id do registro corrigido", id_pesq: "Código do aluno ou da dupla", braco: "cego (corrigiu sem ver a IA) ou assistido (viu a IA)",
+            origem: "sorteio, ou subamostra (subamostra comum, sempre cega e sem posição de bloco)", papel: "principal (o docente da turma) ou segundo (corretor por link)",
+            avaliador: "Código do avaliador (D = docente, C = corretor por link; sem identificar a pessoa)", aberta_em: "Quando abriu a correção", nota_antes_ia: "Nota dada antes de ver a IA (só braço cego)",
+            nota_antes_em: "Quando gravou a nota antes da IA", revelada_em: "Quando a IA foi revelada (braço cego)", espiou: "Tentou ver a IA antes de gravar a nota", nota_final: "Nota final confirmada",
+            confirmada_em: "Quando confirmou", nota_ia_original: "Primeira sugestão da IA (preservada em ai_outputs)", escala: "0-10 (cadeia) ou pontos (provas, ver pontos_max)", pontos_max: "Pontos possíveis (só provas)",
+            criterios_antes: "Pontuação por critério antes da IA (JSON; cadeia)", criterios_final: "Pontuação por critério final (JSON; cadeia)",
+          });
+          // deno-lint-ignore no-explicit-any
+          const sortPorId = new Map<string, any>(sortCorr.map((s: any) => [s.id, s]));
+          // deno-lint-ignore no-explicit-any
+          const corrDoSorteio = new Map<string, any[]>();
+          for (const c of corrs) {
+            if (!sortPorId.has(c.sorteio_id)) continue;
+            (corrDoSorteio.get(c.sorteio_id) || corrDoSorteio.set(c.sorteio_id, []).get(c.sorteio_id)!).push(c);
+          }
+          const tPd = novaTabela({
+            modulo: "prova, soap, recon ou doc", ref_id: "Id do registro", id_pesq: "Código do aluno ou da dupla", braco_principal: "Braço do docente principal (cego ou assistido)",
+            subamostra: "Registro da subamostra comum (corrigido sempre às cegas)", nota_docente1: "Nota final do docente principal", nota_docente1_antes_ia: "Nota do docente principal antes de ver a IA (se cego)",
+            nota_docente2: "Nota do segundo corretor (sempre às cegas)", escala: "Mesma escala de nota_docente1 (0-10 na cadeia; pontos nas provas)", pontos_max: "Pontos possíveis (só provas)",
+          });
+          // deno-lint-ignore no-explicit-any
+          for (const s of sortCorr as any[]) {
+            const info = incluidos.get(`${s.ref_table}:${s.ref_id}`)!;
+            const lista = corrDoSorteio.get(s.id) || [];
+            // deno-lint-ignore no-explicit-any
+            const principal = lista.find((c: any) => c.role === "principal");
+            // deno-lint-ignore no-explicit-any
+            const segundo = lista.find((c: any) => c.role === "segundo");
+            const pmax = s.module === "prova" ? (pontosMaxDe.get(s.ref_id) ?? null) : null;
+            const orig = original(s);
+            for (const c of lista) {
+              addLinha(tCor, {
+                modulo: s.module, ref_id: s.ref_id, id_pesq: info.id_pesq, braco: c.role === "segundo" ? "cego" : s.arm, origem: s.origem, papel: c.role,
+                avaliador: c.role === "segundo" ? (codCor.get(c.corretor_id) || "C") : `D${(await pseudo(`docente:${c.grader_user_id}`)).slice(0, 6)}`,
+                aberta_em: c.opened_at, nota_antes_ia: c.nota_antes_ia, nota_antes_em: c.nota_antes_em, revelada_em: c.revealed_at, espiou: c.peeked,
+                nota_final: c.nota_final, confirmada_em: c.confirmed_at, nota_ia_original: orig, escala: s.module === "prova" ? "pontos" : "0-10", pontos_max: pmax,
+                criterios_antes: c.detalhe_antes ? JSON.stringify(c.detalhe_antes) : "", criterios_final: c.detalhe_final ? JSON.stringify(c.detalhe_final) : "",
+              });
+            }
+            if (principal?.nota_final != null && segundo?.nota_final != null) {
+              addLinha(tPd, {
+                modulo: s.module, ref_id: s.ref_id, id_pesq: info.id_pesq, braco_principal: s.arm, subamostra: s.origem === "subamostra",
+                nota_docente1: principal.nota_final, nota_docente1_antes_ia: principal.nota_antes_ia, nota_docente2: segundo.nota_final,
+                escala: s.module === "prova" ? "pontos" : "0-10", pontos_max: pmax,
+              });
+            }
+            // Pares IA x docente: braço e nota antes da IA acompanham o par (nas provas o par nasce aqui, normalizado para 0 a 10)
+            if (s.module === "prova") {
+              if (principal?.nota_final != null && orig != null && pmax) {
+                paresIa.push({
+                  modulo: "prova", ref_id: s.ref_id, id_pesq: info.id_pesq, nota_ia: Math.round((orig / pmax) * 1000) / 100, nota_humana: Math.round((Number(principal.nota_final) / pmax) * 1000) / 100,
+                  ajustada_pelo_docente: Number(principal.nota_final) !== Number(orig), escala: "0-10 (pontos normalizados)", braco: s.arm,
+                  nota_docente_antes_ia: principal.nota_antes_ia != null ? Math.round((Number(principal.nota_antes_ia) / pmax) * 1000) / 100 : null, subamostra: s.origem === "subamostra",
+                });
+              }
+            } else {
+              const par = paresIa.find((p: any) => p.modulo === s.module && p.ref_id === s.ref_id) as Record<string, unknown> | undefined;
+              if (par) { par.braco = s.arm; par.nota_docente_antes_ia = principal?.nota_antes_ia ?? null; par.subamostra = s.origem === "subamostra"; }
+            }
+          }
+          tabelas.correcoes = tCor;
+          tabelas.pares_docente_docente = tPd;
+        }
+
+        // ---- feedback da anamnese (E6) ----
+        // deno-lint-ignore no-explicit-any
+        const sortFb = sorts.filter((s: any) => kindDe.get(s.experiment_id) === "feedback" && s.ref_table === "simulation_rounds");
+        if (sortFb.length) {
+          // deno-lint-ignore no-explicit-any
+          const rodIds = sortFb.map((s: any) => s.ref_id);
+          const rodadas = await emBlocos(db, "simulation_rounds", "id", rodIds, "id, room_id, created_at");
+          const atrib = await emBlocos(db, "simulation_round_assignments", "round_id", rodIds, "round_id, participant_id, assigned_role");
+          // deno-lint-ignore no-explicit-any
+          const partes = await emBlocos(db, "simulation_participants", "id", [...new Set<string>(atrib.map((a: any) => a.participant_id))], "id, student_email");
+          // deno-lint-ignore no-explicit-any
+          const emailDe = new Map<string, string>(partes.map((p: any) => [p.id, norm(p.student_email)]));
+          // deno-lint-ignore no-explicit-any
+          const profDa = new Map<string, string>(atrib.filter((a: any) => a.assigned_role === "professional").map((a: any) => [a.round_id, emailDe.get(a.participant_id) || ""]));
+          // deno-lint-ignore no-explicit-any
+          const rodDe = new Map<string, any>(rodadas.map((r: any) => [r.id, r]));
+          const forms = await emBlocos(db, "simulation_forms", "room_id", [...new Set<string>(rodadas.map((r: any) => r.room_id))], "id, form_type");
+          // deno-lint-ignore no-explicit-any
+          const formProf = new Set<string>(forms.filter((f: any) => f.form_type === "professor_eval").map((f: any) => f.id));
+          const respProf = await emBlocos(db, "simulation_responses", "round_id", rodIds, "round_id, form_id, answers_json");
+          // deno-lint-ignore no-explicit-any
+          const finalDe = new Map<string, string>(respProf.filter((r: any) => formProf.has(r.form_id)).map((r: any) => [r.round_id, String(r.answers_json?._feedback || "")]));
+          const saidas = await emBlocos(db, "ai_outputs", "ref_id", rodIds);
+          // deno-lint-ignore no-explicit-any
+          const fbSaidas = saidas.filter((o: any) => o.module === "anamnese_feedback").sort((a: any, c: any) => String(c.created_at).localeCompare(String(a.created_at)));
+
+          const palavras = (t: string) => new Set(t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+          const tFb = novaTabela({
+            rodada_id: "Id da rodada (um aluno-profissional por rodada)", id_pesq: "Código do aluno-profissional", braco: "IA sorteada para escrever o feedback (anthropic ou google)",
+            provedor: "Provedor que de fato respondeu", modelo: "Modelo", tentativas: "Quantas vezes o professor pediu o texto à IA nesta rodada",
+            palavras_ia: "Palavras do texto bruto da IA", palavras_final: "Palavras do texto final do professor", palavras_mantidas: "Proporção das palavras distintas do texto da IA que seguem no texto final (1 = não mexeu; 0 = reescreveu tudo)",
+            ...(incluirTexto ? { texto_ia: "Texto bruto da IA (limpo)", texto_final: "Texto final do professor (limpo)" } : {}),
+          });
+          const rodIncl = new Map<string, string>();
+          // deno-lint-ignore no-explicit-any
+          for (const s of sortFb as any[]) {
+            const email = profDa.get(s.ref_id) || "";
+            const rod = rodDe.get(s.ref_id);
+            if (!email || !incluiAtividade("anamnese", rod?.created_at ?? null, [email])) continue;
+            // deno-lint-ignore no-explicit-any
+            const todas = fbSaidas.filter((o: any) => o.ref_id === s.ref_id);
+            const o = todas[0];
+            if (!o) continue;
+            const idp = await pseudo(email);
+            rodIncl.set(s.id, s.ref_id);
+            const ia = String(o.output?.feedback || ""), fin = finalDe.get(s.ref_id) || "";
+            const wi = palavras(ia), wf = palavras(fin);
+            const mantidas = wi.size ? [...wi].filter((w) => wf.has(w)).length / wi.size : null;
+            addLinha(tFb, {
+              rodada_id: s.ref_id, id_pesq: idp, braco: s.arm, provedor: o.provider ?? "", modelo: o.model ?? "", tentativas: todas.length,
+              palavras_ia: ia.split(/\s+/).filter(Boolean).length, palavras_final: fin.split(/\s+/).filter(Boolean).length,
+              palavras_mantidas: mantidas === null ? "" : Math.round(mantidas * 1000) / 1000,
+              texto_ia: incluirTexto ? texto(ia) : undefined, texto_final: incluirTexto ? texto(fin) : undefined,
+            });
+          }
+          tabelas.feedback_ia = tFb;
+          refsIa.push({ modulo: "anamnese_feedback", ids: [...rodIncl.values()] });
+
+          // avaliação cega por dois avaliadores
+          const { data: avs } = await db.from("research_avaliacoes_feedback").select("*").eq("project_id", projectId);
+          const tAv = novaTabela({
+            rodada_id: "Id da rodada avaliada", braco: "IA que escreveu o texto (o avaliador não sabia)", avaliador: "Código do avaliador (C1, C2...)",
+            fidelidade: "Fidelidade às anotações do professor (1 a 5)", ausencias: "Ausências específicas do caso, conferidas com o roteiro (1 a 5)", invencao: "nenhuma, leve ou grave", tom: "Tom (1 a 5)",
+            ...(incluirTexto ? { comentario: "Comentário (limpo)" } : {}),
+          });
+          // deno-lint-ignore no-explicit-any
+          const sortFbPorId = new Map<string, any>(sortFb.map((s: any) => [s.id, s]));
+          for (const a of avs || []) {
+            const rod = rodIncl.get(a.sorteio_id);
+            if (!rod) continue;
+            addLinha(tAv, { rodada_id: rod, braco: sortFbPorId.get(a.sorteio_id)?.arm, avaliador: codCor.get(a.corretor_id) || "C", fidelidade: a.fidelidade, ausencias: a.ausencias, invencao: a.invencao, tom: a.tom, comentario: incluirTexto ? texto(a.comentario) : undefined });
+          }
+          tabelas.feedback_avaliacoes = tAv;
+
+          // percepção do aluno
+          const { data: pcs } = await db.from("research_percepcao_feedback").select("*").eq("project_id", projectId);
+          const tPc = novaTabela({
+            rodada_id: "Id da rodada do aluno-profissional", id_pesq: "Código do aluno", braco: "IA que escreveu o feedback (o aluno não sabia)",
+            descreveu: "O feedback descreveu bem o meu atendimento (1 a 5)", util: "Apontou melhorias concretas e úteis (1 a 5)", justo: "Pareceu justo (1 a 5)",
+            motivou: "O tom me motivou a continuar praticando (1 a 5)", mudaria: "Vou mudar algo na próxima consulta por causa dele (1 a 5)",
+            ...(incluirTexto ? { comentario: "Comentário (limpo)" } : {}),
+          });
+          for (const p of pcs || []) {
+            const rod = rodIncl.get(p.sorteio_id);
+            if (!rod || !aceitou(norm(p.student_email))) continue;
+            addLinha(tPc, { rodada_id: rod, id_pesq: await pseudo(p.student_email), braco: sortFbPorId.get(p.sorteio_id)?.arm, descreveu: p.descreveu, util: p.util, justo: p.justo, motivou: p.motivou, mudaria: p.mudaria, comentario: incluirTexto ? texto(p.comentario) : undefined });
+          }
+          tabelas.feedback_percepcao = tPc;
         }
       }
     }
@@ -486,7 +690,8 @@ serve(async (req) => {
       p.provedor = o?.provider ?? ""; p.modelo = o?.model ?? ""; p.rubrica_versao = o?.rubric_version ?? "";
     }
     const tPares = novaTabela({
-      modulo: "vp, anamnese, soap, recon ou doc", ref_id: "Id do registro avaliado", id_pesq: "Código do aluno ou da dupla", nota_ia: "Nota que a IA deu (0 a 10)", nota_humana: "Nota final do docente (0 a 10)",
+      modulo: "vp, anamnese, soap, recon, doc ou prova", ref_id: "Id do registro avaliado", id_pesq: "Código do aluno ou da dupla", nota_ia: "Nota que a IA deu (0 a 10)", nota_humana: "Nota final do docente (0 a 10)",
+      braco: "Condição do experimento de correção (cego ou assistido); vazio fora de experimento", nota_docente_antes_ia: "Nota do docente antes de ver a IA (só braço cego)", subamostra: "Registro da subamostra comum (sempre cego)",
       ajustada_pelo_docente: "A nota final difere da nota da IA", escala: "Escala das notas", provedor: "Provedor de IA (anthropic ou google)", modelo: "Modelo de IA", rubrica_versao: "Versão da rubrica",
     });
     for (const p of paresIa) addLinha(tPares, p);

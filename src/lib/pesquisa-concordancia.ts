@@ -86,4 +86,36 @@ export function concordancia(pares: ParNotas[], escalaMax = 10): Concordancia | 
   };
 }
 
+/** Gerador pseudoaleatório com semente (mulberry32): o mesmo conjunto de pares dá sempre o mesmo intervalo. */
+function gerador(semente: number) {
+  let a = semente >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Intervalo de 95% por bootstrap percentil: reamostra os pares com reposição B vezes e calcula a estatística em cada amostra.
+ * Devolve null com menos de 5 pares ou se a estatística não puder ser calculada na maioria das amostras.
+ */
+export function icBootstrap(pares: ParNotas[], estat: (p: ParNotas[]) => number | null, B = 1000, semente = 20261208): [number, number] | null {
+  const v = pares.filter((p) => Number.isFinite(p.a) && Number.isFinite(p.b));
+  if (v.length < 5) return null;
+  const rnd = gerador(semente);
+  const vals: number[] = [];
+  for (let i = 0; i < B; i++) {
+    const am = Array.from({ length: v.length }, () => v[Math.floor(rnd() * v.length)]);
+    const e = estat(am);
+    if (e !== null && Number.isFinite(e)) vals.push(e);
+  }
+  if (vals.length < B * 0.5) return null;
+  vals.sort((x, y) => x - y);
+  const q = (p: number) => vals[Math.min(vals.length - 1, Math.max(0, Math.floor(p * vals.length)))];
+  return [q(0.025), q(0.975)];
+}
+
 export const fmt = (x: number | null | undefined, casas = 2) => (x === null || x === undefined || Number.isNaN(x) ? "—" : x.toFixed(casas).replace(".", ","));
