@@ -716,9 +716,20 @@ Deno.serve(async (req) => {
         for (const o of ovRows || []) overrideByQuestion[o.question_id] = o.mode;
       }
 
+      // Experimento de correção (pesquisa): enquanto o professor não revisou a resposta, o aluno não vê a nota da IA,
+      // nem o comentário dela, nem o total da prova. A resposta aparece como "em correção".
+      const aguardaDocente = new Set(["pending", "ai_blind", "ai_assist"]);
+      const emExperimento = (rows || []).some((a: any) => a.grading_status === "ai_blind" || a.grading_status === "ai_assist");
+      const mascarar = (a: any) => emExperimento && aguardaDocente.has(a.grading_status);
+      const totalEmCorrecao = emExperimento && (rows || []).some((a: any) =>
+        aguardaDocente.has(a.grading_status) && a.question_bank?.type === "open_ended" && String(a.answer_text || "").trim() !== "");
+
       let totalEarned = 0;
       let totalMax = 0;
-      const answers = (rows || []).map((a: any) => {
+      const answers = (rows || []).map((linha: any) => {
+        const a = mascarar(linha)
+          ? { ...linha, grading_status: "pending", ai_score: null, ai_feedback: null, points_earned: null, teacher_score: null, teacher_feedback: null }
+          : linha;
         const earned = Number(a.teacher_score ?? a.ai_score ?? a.points_earned) || 0;
         totalEarned += earned;
         totalMax += Number(a.max_points) || 0;
@@ -752,13 +763,13 @@ Deno.serve(async (req) => {
         examTitle: exam?.title || "Prova",
         session: {
           status: sess.status,
-          total_score: release.grade ? sess.total_score : null,
-          max_score: release.grade ? sess.max_score : null,
+          total_score: release.grade && !totalEmCorrecao ? sess.total_score : null,
+          max_score: release.grade && !totalEmCorrecao ? sess.max_score : null,
           started_at: sess.started_at,
           finished_at: sess.finished_at,
         },
         release,
-        totals: release.grade ? { earned: totalEarned, max: totalMax } : null,
+        totals: release.grade && !totalEmCorrecao ? { earned: totalEarned, max: totalMax } : null,
         answers,
       });
     }

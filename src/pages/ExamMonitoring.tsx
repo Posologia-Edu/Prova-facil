@@ -565,10 +565,12 @@ export default function ExamMonitoring() {
                         <div className="flex items-start justify-between gap-3">
                           <p className="text-sm font-medium"><span className="mr-2 font-mono text-xs text-muted-foreground">Q{i + 1}</span>{statement.substring(0, 80)}{statement.length > 80 && "…"}</p>
                           <div className="flex shrink-0 items-center gap-2">
-                            <span className="font-mono text-xs font-medium">{score}/{Number(a.max_points)}</span>
+                            <span className="font-mono text-xs font-medium">{a.grading_status === "ai_blind" ? "—" : score}/{Number(a.max_points)}</span>
                             {a.grading_status === "pending" && a.question_bank?.type === "open_ended" && (
                               <StatusBadge tone="warn">Aguardando IA</StatusBadge>
                             )}
+                            {a.grading_status === "ai_blind" && <StatusBadge tone="warn">Corrigir às cegas</StatusBadge>}
+                            {a.grading_status === "ai_assist" && <StatusBadge tone="warn">Aguardando sua revisão</StatusBadge>}
                           </div>
                         </div>
                         <p className="text-xs text-muted-foreground">
@@ -731,6 +733,10 @@ export default function ExamMonitoring() {
         onTeacherFeedbackChange={setTeacherFeedback}
         onSave={saveReview}
         onSuggestScore={handleAISuggestScore}
+        onSaved={async ({ fechar }) => {
+          if (fechar) setReviewOpen(false);
+          if (selectedSession) { await loadStudentAnswers(selectedSession); await recalcSessionTotal(selectedSession); }
+        }}
       />
     </div>
   );

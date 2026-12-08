@@ -233,7 +233,7 @@ async function findExamResults(supabase: any, email: string, examFilter?: string
         // open_ended / matching: only surface it as "wrong" once it's been
         // graded (by a teacher or the AI) and scored below the max — pending
         // ungraded answers have no verdict yet.
-        if (a.grading_status === "pending") return null;
+        if (a.grading_status === "pending" || a.grading_status === "ai_blind" || a.grading_status === "ai_assist") return null;
         const finalScore = a.teacher_score ?? a.ai_score ?? a.points_earned;
         const maxPoints = a.max_points ?? 1;
         if (finalScore == null || Number(finalScore) >= Number(maxPoints)) return null;

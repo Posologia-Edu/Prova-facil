@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { callAiWithFallback } from "../_shared/ai-caller.ts";
 import { logAiOutput } from "../_shared/ai-output-log.ts";
+import { experimentoDaAtividade, sortearItem, type Experimento } from "../_shared/experimento-correcao.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -52,12 +53,15 @@ serve(async (req) => {
     // Check teacher's subscription before AI grading
     const { data: session } = await supabase
       .from("exam_sessions")
-      .select("publication_id, status, exam_publications(user_id)")
+      .select("publication_id, status, finished_at, exam_publications(user_id, exams(class_id))")
       .eq("id", sessionId)
       .single();
 
     if (!session) throw new Error("Session not found");
     const teacherUserId = (session.exam_publications as any)?.user_id;
+    // Turma da prova: decide se a correção desta sessão faz parte de um experimento de pesquisa
+    const pubExams = (session.exam_publications as any)?.exams;
+    const examClassId: string | null = (Array.isArray(pubExams) ? pubExams[0]?.class_id : pubExams?.class_id) || null;
 
     // --- OWNERSHIP CHECK: only the teacher who owns the exam can grade (a chamada interna age em nome do dono) ---
     if (!isInternal && teacherUserId !== userId) {
@@ -134,7 +138,30 @@ serve(async (req) => {
 
     const clip = (v: unknown, max = 4000) => String(v ?? "").trim().slice(0, max);
 
+    // Experimento de correção (pesquisa): cada resposta recebe um braço sorteado. No braço cego a nota da IA fica
+    // só no registro de pesquisa até o docente gravar a sua; no assistido o docente vê a IA, mas a nota só vale
+    // para o aluno depois da revisão. Fora de experimento nada muda.
+    let experimento: Experimento | null = null;
+    if (examClassId) {
+      try {
+        experimento = await experimentoDaAtividade(supabase, {
+          classId: examClassId, modulo: "prova", kind: "correcao", atividadeEm: (session as any).finished_at || new Date().toISOString(),
+        });
+      } catch (e) { console.warn("Experimento não consultado:", e); }
+    }
+
     for (const answer of subjectiveAnswers) {
+      let braco: string | null = null;
+      if (experimento) {
+        try {
+          const s = await sortearItem(supabase, experimento, { refTable: "student_answers", refId: String(answer.id), classId: examClassId, stratum: `${teacherUserId}:${examClassId}` });
+          braco = s.arm;
+        } catch (e) {
+          // Sem sorteio não se corrige: a nota da IA poderia chegar ao docente fora do desenho. A resposta fica pendente.
+          console.error("Sorteio falhou, resposta fica pendente:", answer.id, e);
+          continue;
+        }
+      }
       const content = (answer as any).question_bank?.content_json as Record<string, any> || {};
       const statement = clip(content.question_text || content.statement || content.title || "(questão sem enunciado)");
       const expected = clip(content.expected_answer);
@@ -196,14 +223,14 @@ Responda APENAS no formato JSON:
           const feedback = String(parsed.feedback || "Avaliação automática.");
 
           // só grava se a resposta continua pendente (o professor pode ter corrigido enquanto a IA trabalhava)
+          const gravacao = braco === "cego"
+            ? { grading_status: "ai_blind" }
+            : braco === "assistido"
+              ? { ai_score: score, ai_feedback: feedback, grading_status: "ai_assist" }
+              : { ai_score: score, ai_feedback: feedback, points_earned: score, grading_status: "ai_graded" };
           const { error: updErr } = await supabase
             .from("student_answers")
-            .update({
-              ai_score: score,
-              ai_feedback: feedback,
-              points_earned: score,
-              grading_status: "ai_graded",
-            })
+            .update(gravacao)
             .eq("id", answer.id)
             .eq("grading_status", "pending");
           if (updErr) console.error("Erro ao gravar a nota da IA:", answer.id, updErr);
@@ -224,11 +251,14 @@ Responda APENAS no formato JSON:
       .eq("session_id", sessionId);
 
     if (allAnswers) {
+      // Nota da IA em resposta que ainda aguarda o docente (experimento) não entra no total
+      const aguardaDocente = (a: any) => a.grading_status === "ai_blind" || a.grading_status === "ai_assist";
       const totalScore = allAnswers.reduce((sum: number, a: any) => {
+        if (aguardaDocente(a)) return sum;
         return sum + (Number(a.teacher_score ?? a.ai_score ?? a.points_earned) || 0);
       }, 0);
       // "Corrigida" só quando não sobrou resposta escrita sem nota (falha da IA deixa a resposta pendente)
-      const stillPending = allAnswers.some((a: any) => a.grading_status === "pending" && String(a.answer_text || "").trim() !== "");
+      const stillPending = allAnswers.some((a: any) => (a.grading_status === "pending" || aguardaDocente(a)) && String(a.answer_text || "").trim() !== "");
 
       const { error: sessUpdErr } = await supabase
         .from("exam_sessions")
