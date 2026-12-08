@@ -6784,6 +6784,7 @@ export type Database = {
       research_correcoes: {
         Row: {
           confirmed_at: string | null
+          corretor_id: string | null
           created_at: string
           detalhe_antes: Json | null
           detalhe_final: Json | null
@@ -6801,6 +6802,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           confirmed_at?: string | null
+          corretor_id?: string | null
           created_at?: string
           detalhe_antes?: Json | null
           detalhe_final?: Json | null
@@ -6817,6 +6819,7 @@ export type Database = {
         }
         Update: {
           confirmed_at?: string | null
+          corretor_id?: string | null
           created_at?: string
           detalhe_antes?: Json | null
           detalhe_final?: Json | null
@@ -6833,10 +6836,56 @@ export type Database = {
         }
         Relationships: [
           {
+            foreignKeyName: "research_correcoes_corretor_id_fkey"
+            columns: ["corretor_id"]
+            isOneToOne: false
+            referencedRelation: "research_corretores"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "research_correcoes_sorteio_id_fkey"
             columns: ["sorteio_id"]
             isOneToOne: false
             referencedRelation: "research_sorteios"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_corretores: {
+        Row: {
+          created_at: string
+          id: string
+          label: string
+          last_used_at: string | null
+          project_id: string
+          revoked_at: string | null
+          token_hash: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          label: string
+          last_used_at?: string | null
+          project_id: string
+          revoked_at?: string | null
+          token_hash: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          label?: string
+          last_used_at?: string | null
+          project_id?: string
+          revoked_at?: string | null
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_corretores_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
             referencedColumns: ["id"]
           },
         ]
