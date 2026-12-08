@@ -6595,6 +6595,71 @@ export type Database = {
           },
         ]
       }
+      research_avaliacoes_feedback: {
+        Row: {
+          ausencias: number
+          comentario: string | null
+          corretor_id: string
+          created_at: string
+          fidelidade: number
+          id: string
+          invencao: string
+          opened_at: string | null
+          project_id: string
+          sorteio_id: string
+          tom: number
+        }
+        ComputedFields: never
+        Insert: {
+          ausencias: number
+          comentario?: string | null
+          corretor_id: string
+          created_at?: string
+          fidelidade: number
+          id?: string
+          invencao: string
+          opened_at?: string | null
+          project_id: string
+          sorteio_id: string
+          tom: number
+        }
+        Update: {
+          ausencias?: number
+          comentario?: string | null
+          corretor_id?: string
+          created_at?: string
+          fidelidade?: number
+          id?: string
+          invencao?: string
+          opened_at?: string | null
+          project_id?: string
+          sorteio_id?: string
+          tom?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_avaliacoes_feedback_corretor_id_fkey"
+            columns: ["corretor_id"]
+            isOneToOne: false
+            referencedRelation: "research_corretores"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_avaliacoes_feedback_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_avaliacoes_feedback_sorteio_id_fkey"
+            columns: ["sorteio_id"]
+            isOneToOne: false
+            referencedRelation: "research_sorteios"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_codebooks: {
         Row: {
           codes: NonNullable<Json>
