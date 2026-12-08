@@ -6785,6 +6785,8 @@ export type Database = {
         Row: {
           confirmed_at: string | null
           created_at: string
+          detalhe_antes: Json | null
+          detalhe_final: Json | null
           grader_user_id: string | null
           id: string
           nota_antes_em: string | null
@@ -6800,6 +6802,8 @@ export type Database = {
         Insert: {
           confirmed_at?: string | null
           created_at?: string
+          detalhe_antes?: Json | null
+          detalhe_final?: Json | null
           grader_user_id?: string | null
           id?: string
           nota_antes_em?: string | null
@@ -6814,6 +6818,8 @@ export type Database = {
         Update: {
           confirmed_at?: string | null
           created_at?: string
+          detalhe_antes?: Json | null
+          detalhe_final?: Json | null
           grader_user_id?: string | null
           id?: string
           nota_antes_em?: string | null
