@@ -3,6 +3,7 @@
 //  listar | obter | criar | atualizar | excluir (só projeto que nunca teve resposta de aluno)
 //  turmas_disponiveis | turma_vincular | turma_desvincular
 //  termo_modelo | termo_salvar | termo_publicar
+//  experimento_salvar | experimento_remover   (só projeto em rascunho: a configuração congela ao ativar)
 //  verificar_chave   confere se RESEARCH_HMAC_KEY está cadastrado (nunca devolve a chave)
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, getUserId, unauthorized, forbidden } from "../_shared/auth-guard.ts";
@@ -21,6 +22,16 @@ const json = (body: unknown, status = 200) =>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODULOS = ["vp", "anamnese", "soap", "recon", "doc", "juri", "osce", "prova"];
 const clip = (v: unknown, n: number) => (typeof v === "string" ? v.trim().slice(0, n) : "");
+
+// Experimentos: correção (docente vê a IA ou não) nas provas e na cadeia; feedback (qual IA escreve) na anamnese.
+const EXPERIMENTO_MODULOS: Record<string, { kind: "correcao" | "feedback"; arms: string[] }> = {
+  prova: { kind: "correcao", arms: ["cego", "assistido"] },
+  soap: { kind: "correcao", arms: ["cego", "assistido"] },
+  recon: { kind: "correcao", arms: ["cego", "assistido"] },
+  doc: { kind: "correcao", arms: ["cego", "assistido"] },
+  anamnese: { kind: "feedback", arms: ["anthropic", "google"] },
+};
+const hexAleatorio = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (x) => x.toString(16).padStart(2, "0")).join("");
 
 const MODELO_TERMO = `TERMO DE CONSENTIMENTO LIVRE E ESCLARECIDO
 
@@ -137,7 +148,13 @@ serve(async (req) => {
         const c = (respondidos[r.instrument_id] ||= { pre: 0, pos: 0 });
         if (r.moment === "pre") c.pre++; else c.pos++;
       }
+      // A semente nunca sai desta função.
+      const { data: exps } = await db.from("research_experiments").select("id, module, kind, arms, block_size, subsample_pct, created_at").eq("project_id", projectId).order("created_at");
+      const { data: sort } = await db.from("research_sorteios").select("experiment_id, arm").eq("project_id", projectId);
+      const porExp: Record<string, Record<string, number>> = {};
+      for (const s of sort || []) { const c = (porExp[s.experiment_id] ||= {}); c[s.arm] = (c[s.arm] || 0) + 1; }
       return json({
+        experimentos: (exps || []).map((e: any) => ({ ...e, sorteados: porExp[e.id] || {} })),
         instrumentos: (instr || []).map((i: any) => ({ ...i, respostas: respondidos[i.id] || { pre: 0, pos: 0 } })),
         projeto: proj,
         turmas: (turmas || []).map((t: any) => ({ ...t, class_name: nome.get(t.class_id) || "" })),
@@ -152,6 +169,7 @@ serve(async (req) => {
       const comDados: [string, string][] = [
         ["research_consents", "decisões de alunos"], ["research_consent_events", "registros de consentimento"], ["research_events", "eventos de uso"],
         ["research_instrument_responses", "respostas de escalas"], ["research_codings", "codificações"],
+        ["research_sorteios", "sorteios de correção"],
       ];
       for (const [tabela, rotulo] of comDados) {
         const { count } = await db.from(tabela).select("project_id", { count: "exact", head: true }).eq("project_id", projectId);
@@ -186,6 +204,10 @@ serve(async (req) => {
           if (!data) faltas.push("data de aprovação");
           const { data: vinc } = await db.from("research_project_classes").select("modules").eq("project_id", projectId);
           if (!(vinc || []).some((v: any) => (v.modules || []).length > 0)) faltas.push("ao menos uma turma com módulo");
+          const { data: exps } = await db.from("research_experiments").select("module").eq("project_id", projectId);
+          for (const e of exps || []) {
+            if (!(vinc || []).some((v: any) => (v.modules || []).includes(e.module))) faltas.push(`turma com o módulo ${e.module} (há experimento configurado para ele)`);
+          }
           if (!(await termoVigente(db, projectId!))) faltas.push("termo publicado");
           const chave = chaveConfigurada();
           if (!chave.ok) faltas.push("segredo RESEARCH_HMAC_KEY");
@@ -268,6 +290,38 @@ serve(async (req) => {
       const { count } = await db.from("research_instrument_responses").select("id", { count: "exact", head: true }).eq("instrument_id", id);
       if ((count || 0) > 0) return json({ error: "Este instrumento já tem respostas e não pode ser removido." }, 409);
       await db.from("research_instruments").delete().eq("id", id).eq("project_id", projectId);
+      return json({ ok: true });
+    }
+
+    // Experimento: o sorteio vale para a turma toda; só os dados de quem aceitou entram na pesquisa.
+    // A configuração só muda com o projeto em rascunho, e o banco trava depois do primeiro sorteio.
+    if (action === "experimento_salvar") {
+      if (proj.status !== "rascunho") return json({ error: "A configuração do experimento só muda com o projeto em rascunho." }, 409);
+      const modulo = String(b.module || "");
+      const cfg = EXPERIMENTO_MODULOS[modulo];
+      if (!cfg) return json({ error: "Módulo sem experimento disponível" }, 400);
+      const bloco = Number(b.block_size ?? 4);
+      if (!Number.isInteger(bloco) || bloco < 2 || bloco > 12 || bloco % cfg.arms.length !== 0) return json({ error: `Tamanho do bloco inválido: use um número par de 2 a 12.` }, 400);
+      const sub = cfg.kind === "correcao" ? Number(b.subsample_pct ?? 0) : 0;
+      if (!(sub >= 0 && sub <= 50)) return json({ error: "A subamostra comum vai de 0 a 50%." }, 400);
+      const { data: ja } = await db.from("research_experiments").select("id").eq("project_id", projectId).eq("module", modulo).eq("kind", cfg.kind).maybeSingle();
+      if (ja) {
+        const { error } = await db.from("research_experiments").update({ block_size: bloco, subsample_pct: sub }).eq("id", ja.id);
+        if (error) return json({ error: error.message }, 409);
+        return json({ ok: true });
+      }
+      const { error } = await db.from("research_experiments")
+        .insert({ project_id: projectId, module: modulo, kind: cfg.kind, arms: cfg.arms, block_size: bloco, subsample_pct: sub, seed: hexAleatorio(24) });
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true });
+    }
+
+    if (action === "experimento_remover") {
+      if (proj.status !== "rascunho") return json({ error: "O experimento só pode ser removido com o projeto em rascunho." }, 409);
+      const id = typeof b.experiment_id === "string" && UUID.test(b.experiment_id) ? b.experiment_id : null;
+      if (!id) return json({ error: "experiment_id inválido" }, 400);
+      const { error } = await db.from("research_experiments").delete().eq("id", id).eq("project_id", projectId);
+      if (error) return json({ error: error.message }, 409);
       return json({ ok: true });
     }
 

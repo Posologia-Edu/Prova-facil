@@ -272,6 +272,8 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
         </CardContent>
       </Card>
 
+      <ExperimentosCard experimentos={d.experimentos || []} modulosProjeto={[...new Set<string>((d.turmas || []).flatMap((t: any) => t.modules || []))]} rascunho={rascunho} onChange={carregar} projectId={id} />
+
       <InstrumentosCard projectId={id} instrumentos={d.instrumentos || []} modulosProjeto={[...new Set<string>((d.turmas || []).flatMap((t: any) => t.modules || []))]} encerrado={p.status === "encerrado"} onChange={carregar} />
 
       <Card>
@@ -322,6 +324,95 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+// Experimentos disponíveis: correção cega ou assistida (provas e cadeia) e feedback da anamnese (qual IA escreve).
+const EXPERIMENTOS: Record<string, { rotulo: string; descricao: string; correcao: boolean }> = {
+  prova: { rotulo: "Provas", descricao: "Em cada resposta dissertativa, sorteia se você corrige vendo a nota da IA ou às cegas.", correcao: true },
+  soap: { rotulo: "SOAP", descricao: "Em cada SOAP, sorteia se você corrige vendo a nota da IA ou às cegas.", correcao: true },
+  recon: { rotulo: "Reconciliação", descricao: "Em cada reconciliação, sorteia se você corrige vendo a nota da IA ou às cegas.", correcao: true },
+  doc: { rotulo: "Documentação", descricao: "Em cada documentação, sorteia se você corrige vendo a nota da IA ou às cegas.", correcao: true },
+  anamnese: { rotulo: "Anamnese (feedback)", descricao: "Em cada feedback, sorteia qual IA escreve: Claude ou Gemini, sem você saber qual.", correcao: false },
+};
+const BRACO: Record<string, string> = { cego: "às cegas", assistido: "vendo a IA", anthropic: "Claude", google: "Gemini" };
+
+function ExperimentosCard({ projectId, experimentos, modulosProjeto, rascunho, onChange }: {
+  projectId: string; experimentos: any[]; modulosProjeto: string[]; rascunho: boolean; onChange: () => void;
+}) {
+  const disponiveis = Object.keys(EXPERIMENTOS).filter((m) => modulosProjeto.includes(m) && !experimentos.some((e) => e.module === m));
+  const [modulo, setModulo] = useState("");
+  const [bloco, setBloco] = useState("4");
+  const [sub, setSub] = useState("0");
+  const [ocupado, setOcupado] = useState(false);
+  const alvo = modulo || disponiveis[0] || "";
+
+  const agir = async (body: Record<string, unknown>, ok: string) => {
+    setOcupado(true);
+    try { await chamar({ project_id: projectId, ...body }); toast.success(ok); onChange(); } catch (e: any) { toast.error(e.message); }
+    setOcupado(false);
+  };
+
+  if (!rascunho && experimentos.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Experimentos de correção</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          O sorteio vale para a turma toda, para você não saber quem aceitou o termo. Só os dados de quem aceitou entram na pesquisa. A configuração congela quando o projeto é ativado.
+        </p>
+        {experimentos.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum experimento configurado.</p> : (
+          <div className="space-y-2">
+            {experimentos.map((e) => {
+              const info = EXPERIMENTOS[e.module];
+              const total = Object.values((e.sorteados || {}) as Record<string, number>).reduce((s, v) => s + v, 0);
+              return (
+                <div key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{info?.rotulo || e.module}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Blocos de {e.block_size}{e.kind === "correcao" ? ` · subamostra comum ${e.subsample_pct}%` : ""} · {total} sorteado(s)
+                      {total > 0 ? ` (${Object.entries(e.sorteados).map(([k, v]) => `${BRACO[k] || k}: ${v as number}`).join(", ")})` : ""}
+                    </p>
+                  </div>
+                  {rascunho && <Button variant="ghost" size="sm" disabled={ocupado} onClick={() => agir({ action: "experimento_remover", experiment_id: e.id }, "Experimento removido.")}>Remover</Button>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {rascunho && (
+          disponiveis.length === 0
+            ? <p className="text-xs text-muted-foreground">Vincule uma turma com Provas, SOAP, Reconciliação, Documentação ou Anamnese para configurar um experimento.</p>
+            : (
+              <div className="space-y-3 rounded-md border border-dashed p-3">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label>Módulo</Label>
+                    <Select value={alvo} onValueChange={setModulo}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>{disponiveis.map((m) => <SelectItem key={m} value={m}>{EXPERIMENTOS[m].rotulo}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Tamanho do bloco</Label>
+                    <Select value={bloco} onValueChange={setBloco}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>{["2", "4", "6", "8"].map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  {alvo && EXPERIMENTOS[alvo].correcao && (
+                    <div className="space-y-1.5"><Label htmlFor="ex-sub">Subamostra comum (%)</Label><Input id="ex-sub" type="number" min={0} max={50} value={sub} onChange={(e) => setSub(e.target.value)} /></div>
+                  )}
+                </div>
+                {alvo && <p className="text-xs text-muted-foreground">{EXPERIMENTOS[alvo].descricao} A cada bloco os dois braços saem em número igual.</p>}
+                <Button variant="outline" size="sm" disabled={ocupado || !alvo}
+                  onClick={() => agir({ action: "experimento_salvar", module: alvo, block_size: Number(bloco), subsample_pct: EXPERIMENTOS[alvo].correcao ? Number(sub) : 0 }, "Experimento configurado.")}>Adicionar experimento</Button>
+              </div>
+            )
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
