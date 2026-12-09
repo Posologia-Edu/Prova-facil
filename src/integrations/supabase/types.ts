@@ -7265,6 +7265,8 @@ export type Database = {
           id: string
           modules: string[]
           project_id: string
+          vinheta_code: string | null
+          vinheta_pos_aberta: boolean
         }
         ComputedFields: never
         Insert: {
@@ -7274,6 +7276,8 @@ export type Database = {
           id?: string
           modules?: string[]
           project_id: string
+          vinheta_code?: string | null
+          vinheta_pos_aberta?: boolean
         }
         Update: {
           class_id?: string
@@ -7282,6 +7286,8 @@ export type Database = {
           id?: string
           modules?: string[]
           project_id?: string
+          vinheta_code?: string | null
+          vinheta_pos_aberta?: boolean
         }
         Relationships: [
           {
@@ -7492,6 +7498,155 @@ export type Database = {
             foreignKeyName: "research_terms_project_id_fkey"
             columns: ["project_id"]
             isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_vignette_responses: {
+        Row: {
+          decision: string
+          id: string
+          justification: string
+          moment: string
+          project_id: string
+          student_email: string
+          submitted_at: string
+          vignette_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          decision: string
+          id?: string
+          justification: string
+          moment: string
+          project_id: string
+          student_email: string
+          submitted_at?: string
+          vignette_id: string
+        }
+        Update: {
+          decision?: string
+          id?: string
+          justification?: string
+          moment?: string
+          project_id?: string
+          student_email?: string
+          submitted_at?: string
+          vignette_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_vignette_responses_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_vignette_responses_vignette_id_fkey"
+            columns: ["vignette_id"]
+            isOneToOne: false
+            referencedRelation: "research_vignettes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_vignette_scores: {
+        Row: {
+          created_at: string
+          criteria: Json | null
+          id: string
+          model: string | null
+          project_id: string
+          provider: string | null
+          response_id: string
+          rubric: Json | null
+          score: number
+          scored_by: string | null
+          scorer: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          criteria?: Json | null
+          id?: string
+          model?: string | null
+          project_id: string
+          provider?: string | null
+          response_id: string
+          rubric?: Json | null
+          score: number
+          scored_by?: string | null
+          scorer: string
+        }
+        Update: {
+          created_at?: string
+          criteria?: Json | null
+          id?: string
+          model?: string | null
+          project_id?: string
+          provider?: string | null
+          response_id?: string
+          rubric?: Json | null
+          score?: number
+          scored_by?: string | null
+          scorer?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_vignette_scores_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "research_vignette_scores_response_id_fkey"
+            columns: ["response_id"]
+            isOneToOne: false
+            referencedRelation: "research_vignette_responses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      research_vignettes: {
+        Row: {
+          created_at: string
+          id: string
+          justification_prompt: string
+          options: NonNullable<Json>
+          project_id: string
+          question: string
+          scenario: string
+          title: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          justification_prompt: string
+          options: NonNullable<Json>
+          project_id: string
+          question: string
+          scenario: string
+          title: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          justification_prompt?: string
+          options?: NonNullable<Json>
+          project_id?: string
+          question?: string
+          scenario?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_vignettes_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: true
             referencedRelation: "research_projects"
             referencedColumns: ["id"]
           },
