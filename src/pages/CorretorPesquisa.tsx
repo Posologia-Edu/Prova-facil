@@ -33,6 +33,7 @@ export default function CorretorPesquisa() {
   const [filaProvas, setFilaProvas] = useState<Fila | null>(null);
   const [filaFeedback, setFilaFeedback] = useState<Fila | null>(null);
   const [erro, setErro] = useState("");
+  const [aceito, setAceito] = useState<boolean | null>(null);
   const [aba, setAba] = useState<"provas" | "feedback">("provas");
   const [aberto, setAberto] = useState<any>(null);
   const [abertoId, setAbertoId] = useState("");
@@ -42,6 +43,9 @@ export default function CorretorPesquisa() {
 
   const carregar = useCallback(async () => {
     try {
+      const est = await chamar(token, { action: "estado" });
+      setAceito(!!est.aceito);
+      if (!est.aceito) { setErro(""); return; }
       setFilaProvas((await chamar(token, { action: "fila" })).itens);
       setFilaFeedback((await chamar(token, { action: "fila_feedback" })).itens);
       setErro("");
@@ -70,6 +74,12 @@ export default function CorretorPesquisa() {
     setOcupado(false);
   };
 
+  const aceitar = async () => {
+    setOcupado(true);
+    try { await chamar(token, { action: "aceitar" }); await carregar(); } catch (e: any) { toast.error(e.message); }
+    setOcupado(false);
+  };
+
   const fila = aba === "provas" ? filaProvas : filaFeedback;
   const pendentes = (fila || []).filter((i) => !i.feita);
   const feedbackCompleto = PERGUNTAS_FEEDBACK.every((p) => aval[p.id]) && !!aval.invencao;
@@ -83,9 +93,24 @@ export default function CorretorPesquisa() {
         Você não vê quem escreveu nem nota de ninguém, e o que você registra não altera nenhuma nota ou texto de aluno: é usado só na pesquisa.
       </p>
       {erro && <p className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">{erro}</p>}
-      {!erro && filaProvas === null && <p className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Carregando…</p>}
+      {aceito === false && !erro && (
+        <div className="space-y-3 rounded-md border p-4 text-sm">
+          <h2 className="font-semibold">Como funciona a sua participação</h2>
+          <p>Você foi convidado(a) para corrigir, como segundo(a) professor(a), uma amostra de respostas de alunos que aceitaram participar desta pesquisa, e para avaliar textos de feedback escritos por IA. A sua correção serve apenas para comparar com a do professor responsável e, em alguns casos, com a sugestão de uma inteligência artificial (IA). Ela <strong>não altera a nota de nenhum aluno</strong> e não é mostrada a eles.</p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li>Você tem um link pessoal e privado, sem login. Cada resposta aparece sem o nome do aluno.</li>
+            <li>Você atribui a sua nota e avalia os feedbacks. Não vê a nota do professor responsável, nem a sugestão da IA, nem se a IA foi usada.</li>
+            <li>Depois de gravar, não é possível reescrever. Se perceber um erro, avise o pesquisador responsável.</li>
+            <li>Não compartilhe o link. O pesquisador pode desativá-lo quando você quiser ou quando o trabalho terminar.</li>
+          </ul>
+          <p>Registramos as notas e avaliações que você gravar e o dia e a hora de cada uma. Na análise, o seu nome não aparece: você é identificado(a) por um código.</p>
+          <p>Participar é voluntário. Você pode parar a qualquer momento, sem explicações e sem prejuízo. Se parar, as correções já gravadas continuam na análise sem identificação, a menos que peça a retirada delas.</p>
+          <Button onClick={aceitar} disabled={ocupado}>Li e aceito participar nestas condições</Button>
+        </div>
+      )}
+      {!erro && aceito !== false && filaProvas === null && <p className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Carregando…</p>}
 
-      {!aberto && filaProvas && (
+      {!aberto && aceito && filaProvas && (
         <div className="space-y-3">
           <div className="flex gap-2">
             <Button size="sm" variant={aba === "provas" ? "default" : "outline"} onClick={() => setAba("provas")}>Provas ({temProvas ? filaProvas.filter((i) => !i.feita).length : 0})</Button>

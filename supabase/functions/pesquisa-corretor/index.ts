@@ -118,13 +118,21 @@ serve(async (req) => {
     const b = await req.json().catch(() => ({}));
     const token = typeof b.token === "string" ? b.token.trim() : "";
     if (token.length < 20 || token.length > 200) return json({ error: "Link inválido." }, 401);
-    const { data: cor } = await db.from("research_corretores").select("id, project_id, revoked_at").eq("token_hash", await sha256Hex(token)).maybeSingle();
+    const { data: cor } = await db.from("research_corretores").select("id, project_id, revoked_at, aceite_em").eq("token_hash", await sha256Hex(token)).maybeSingle();
     if (!cor || cor.revoked_at) return json({ error: "Link inválido ou revogado." }, 401);
     const { data: proj } = await db.from("research_projects").select("id, status, cep_number, cep_approved_at").eq("id", cor.project_id).maybeSingle();
     if (!projetoColetando(proj)) return json({ error: "O projeto não está coletando dados." }, 409);
     await db.from("research_corretores").update({ last_used_at: new Date().toISOString() }).eq("id", cor.id);
 
     const action = String(b.action || "");
+
+    // ---- Aceite do termo: nada é liberado antes dele ------------------------------------------------------------------
+    if (action === "estado") return json({ aceito: !!cor.aceite_em });
+    if (action === "aceitar") {
+      if (!cor.aceite_em) await db.from("research_corretores").update({ aceite_em: new Date().toISOString() }).eq("id", cor.id).is("aceite_em", null);
+      return json({ ok: true });
+    }
+    if (!cor.aceite_em) return json({ error: "É preciso aceitar o termo antes de começar.", aceite_pendente: true }, 403);
 
     // ---- Avaliação cega do feedback da anamnese (lote 5b) ----------------------------------------------------------
     if (action === "fila_feedback" || action === "item_feedback" || action === "gravar_feedback") {
