@@ -303,6 +303,7 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
       {(ativo || p.status === "encerrado") && <ConcordanciaCard projectId={id} />}
 
       {(ativo || p.status === "encerrado") && <CodificacaoCard projectId={id} />}
+      {(ativo || p.status === "encerrado") && (d.turmas || []).some((t: any) => (t.modules || []).includes("juri")) && <CodificacaoCard projectId={id} fonte="juri" />}
       {(ativo || p.status === "encerrado") && <MetodosCard projectId={id} />}
 
       <Card>
@@ -947,7 +948,7 @@ function kappaCohen(pares: { ia: string; humano: string }[]): number | null {
   return pe < 1 ? (po - pe) / (1 - pe) : null;
 }
 
-function CodificacaoCard({ projectId }: { projectId: string }) {
+function CodificacaoCard({ projectId, fonte = "vp" }: { projectId: string; fonte?: "vp" | "juri" }) {
   const [livroTxt, setLivroTxt] = useState("");
   const [versao, setVersao] = useState<number | null>(null);
   const [resumo, setResumo] = useState<any>(null);
@@ -964,16 +965,16 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
 
   const carregar = async () => {
     try {
-      const r = await chamarFuncao("pesquisa-codificar", { action: "livro_obter", project_id: projectId });
-      if (r.livro) { setLivroTxt(paraTexto(r.livro.codes)); setVersao(r.livro.version); setResumo(await chamarFuncao("pesquisa-codificar", { action: "resumo", project_id: projectId })); }
+      const r = await chamarFuncao("pesquisa-codificar", { action: "livro_obter", project_id: projectId, fonte });
+      if (r.livro) { setLivroTxt(paraTexto(r.livro.codes)); setVersao(r.livro.version); setResumo(await chamarFuncao("pesquisa-codificar", { action: "resumo", project_id: projectId, fonte })); }
     } catch (e: any) { toast.error(e.message); }
   };
   useEffect(() => { void carregar(); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const usarModelo = async () => { try { const r = await chamarFuncao("pesquisa-codificar", { action: "livro_modelo", project_id: projectId }); setLivroTxt(paraTexto(r.codigos)); } catch (e: any) { toast.error(e.message); } };
+  const usarModelo = async () => { try { const r = await chamarFuncao("pesquisa-codificar", { action: "livro_modelo", project_id: projectId, fonte }); setLivroTxt(paraTexto(r.codigos)); } catch (e: any) { toast.error(e.message); } };
   const salvarLivro = async () => {
     setOcupado(true);
-    try { const r = await chamarFuncao("pesquisa-codificar", { action: "livro_salvar", project_id: projectId, name: "Livro de códigos", codes: doTexto() }); toast.success(`Livro salvo (versão ${r.versao}).`); await carregar(); }
+    try { const r = await chamarFuncao("pesquisa-codificar", { action: "livro_salvar", project_id: projectId, fonte, name: "Livro de códigos", codes: doTexto() }); toast.success(`Livro salvo (versão ${r.versao}).`); await carregar(); }
     catch (e: any) { toast.error(e.message); }
     setOcupado(false);
   };
@@ -982,29 +983,30 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
     setOcupado(true);
     try {
       const exp: ExportResposta = await chamarFuncao("pesquisa-exportar", { project_id: projectId, incluir_texto: false });
-      const idx = exp.tabelas.vp_sessoes?.colunas.indexOf("sessao_id") ?? -1;
-      const sessoes = idx >= 0 ? exp.tabelas.vp_sessoes.linhas.map((l) => String(l[idx])) : [];
-      if (!sessoes.length) { toast.error("Não há sessões elegíveis do Paciente Virtual neste projeto."); setOcupado(false); return; }
+      const tab = fonte === "juri" ? exp.tabelas.juri_argumentos : exp.tabelas.vp_sessoes;
+      const idx = tab?.colunas.indexOf("sessao_id") ?? -1;
+      const sessoes = idx >= 0 ? [...new Set(tab.linhas.map((l) => String(l[idx])))] : [];
+      if (!sessoes.length) { toast.error(fonte === "juri" ? "Não há argumentos escritos elegíveis do Júri neste projeto." : "Não há sessões elegíveis do Paciente Virtual neste projeto."); setOcupado(false); return; }
       let feitas = 0; const erros: string[] = [];
       for (let i = 0; i < sessoes.length; i += 3) {
         setProgresso(`Codificando sessões ${Math.min(i + 3, sessoes.length)} de ${sessoes.length}`);
-        const r = await chamarFuncao("pesquisa-codificar", { action: "codificar", project_id: projectId, session_ids: sessoes.slice(i, i + 3) });
+        const r = await chamarFuncao("pesquisa-codificar", { action: "codificar", project_id: projectId, fonte, session_ids: sessoes.slice(i, i + 3) });
         feitas += (Object.values(r.resultado || {}) as any[]).reduce((n: number, x: any) => n + Number(x?.codificadas || 0), 0);
         erros.push(...Object.values(r.erros || {}).map(String));
       }
-      toast.success(`${feitas} falas codificadas.${erros.length ? ` ${erros.length} sessão(ões) com aviso.` : ""}`);
+      toast.success(`${feitas} ${fonte === "juri" ? "trechos" : "falas"} codificad${fonte === "juri" ? "os" : "as"}.${erros.length ? ` ${erros.length} sessão(ões) com aviso.` : ""}`);
       await carregar();
     } catch (e: any) { toast.error(e.message); }
     setProgresso(""); setOcupado(false);
   };
 
   const revisar = async () => {
-    try { const r = await chamarFuncao("pesquisa-codificar", { action: "revisao", project_id: projectId, n: 20, cego }); setRevelados({}); setItens(r.itens); setEscolha(Object.fromEntries(r.itens.filter((x: any) => x.codigo_ia).map((x: any) => [x.message_id, x.codigo_ia]))); }
+    try { const r = await chamarFuncao("pesquisa-codificar", { action: "revisao", project_id: projectId, fonte, n: 20, cego }); setRevelados({}); setItens(r.itens); setEscolha(Object.fromEntries(r.itens.filter((x: any) => x.codigo_ia).map((x: any) => [x.message_id, x.codigo_ia]))); }
     catch (e: any) { toast.error(e.message); }
   };
   const confirmar = async (it: any) => {
     try {
-      const r = await chamarFuncao("pesquisa-codificar", { action: "revisao_salvar", project_id: projectId, message_id: it.message_id, code_id: escolha[it.message_id], cego });
+      const r = await chamarFuncao("pesquisa-codificar", { action: "revisao_salvar", project_id: projectId, fonte, message_id: it.message_id, code_id: escolha[it.message_id], cego });
       // Cego: a fala fica na lista, agora com o código da IA revelado. Aberto: some, como antes.
       if (cego) setRevelados((cur) => ({ ...cur, [it.message_id]: { ia: r.codigo_ia, bateu: !!r.bateu } }));
       else setItens((cur) => (cur || []).filter((x) => x.message_id !== it.message_id));
@@ -1018,10 +1020,10 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
 
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Codificação das falas (Paciente Virtual)</CardTitle></CardHeader>
+      <CardHeader><CardTitle className="text-base">{fonte === "juri" ? "Codificação dos argumentos escritos (Júri)" : "Codificação das falas (Paciente Virtual)"}</CardTitle></CardHeader>
       <CardContent className="space-y-3">
         <p className="text-xs text-muted-foreground">
-          A IA propõe um código para cada fala do aluno, a partir do livro de códigos abaixo; você revisa uma amostra e o sistema calcula o kappa entre IA e revisor. Só entram sessões elegíveis do projeto, porque a conversa vai a um provedor de IA. O livro inicial é um ponto de partida do projeto, sem validação na literatura.
+          {fonte === "juri" ? "A IA propõe um código para cada resposta longa dos formulários do Júri (posição, fato, norma, raciocínio, refutação e outros), a partir do livro abaixo; você revisa uma amostra e o sistema calcula o kappa entre IA e revisor. Só entram sessões elegíveis do projeto, porque o texto vai a um provedor de IA. O livro inicial é um ponto de partida do projeto, sem validação na literatura: confirme a referência teórica antes de citar." : "A IA propõe um código para cada fala do aluno, a partir do livro de códigos abaixo; você revisa uma amostra e o sistema calcula o kappa entre IA e revisor. Só entram sessões elegíveis do projeto, porque a conversa vai a um provedor de IA. O livro inicial é um ponto de partida do projeto, sem validação na literatura."}
         </p>
         <div className="space-y-1.5">
           <Label htmlFor="cod-livro">Livro de códigos (uma linha por código: identificador | nome | descrição){versao ? ` · versão ${versao}` : ""}</Label>
@@ -1037,14 +1039,14 @@ function CodificacaoCard({ projectId }: { projectId: string }) {
           </label>
         </div>
         {resumo && versao && (
-          <p className="text-sm">{resumo.total_ia} falas codificadas pela IA · {resumo.total_humano} revisadas · kappa IA × revisor: <b>{fmt(k)}</b>{(resumo.pares || []).length < 30 ? " (poucas falas revisadas: leia com cautela)" : ""}</p>
+          <p className="text-sm">{resumo.total_ia} {fonte === "juri" ? "trechos" : "falas"} codificados pela IA · {resumo.total_humano} revisadas · kappa IA × revisor: <b>{fmt(k)}</b>{(resumo.pares || []).length < 30 ? " (poucas falas revisadas: leia com cautela)" : ""}</p>
         )}
         {itens && (
           <div className="space-y-2">
-            {itens.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma fala pendente de revisão.</p> : itens.map((it) => (
+            {itens.length === 0 ? <p className="text-sm text-muted-foreground">Nada pendente de revisão.</p> : itens.map((it) => (
               <div key={it.message_id} className="rounded-md border p-2.5">
-                {it.contexto && <p className="mb-1 text-xs text-muted-foreground">Paciente: {it.contexto}</p>}
-                <p className="text-sm">Aluno: {it.texto}</p>
+                {it.contexto && <p className="mb-1 text-xs text-muted-foreground">{fonte === "juri" ? "Papel e pergunta" : "Paciente"}: {it.contexto}</p>}
+                <p className="text-sm">{fonte === "juri" ? "Trecho" : "Aluno"}: {it.texto}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <Select value={escolha[it.message_id] || ""} disabled={!!revelados[it.message_id]} onValueChange={(v) => setEscolha({ ...escolha, [it.message_id]: v })}>
                     <SelectTrigger className="w-64"><SelectValue placeholder="Escolha o código" /></SelectTrigger>

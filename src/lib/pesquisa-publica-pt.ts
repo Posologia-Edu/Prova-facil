@@ -296,6 +296,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
         "Avaliações por critério, com o papel avaliado e quem avaliou (colega, IA ou docente).",
         "Nota vigente (0 a 10), nota por critério, e se a nota nasceu de IA e se o docente a editou.",
         "Avaliação entre colegas do mesmo grupo (preparação, atuação e colaboração, de 0 a 5), com código de quem avaliou e de quem foi avaliado.",
+        "Respostas escritas nos formulários do Júri (texto sem nome nem e-mail), que podem ser codificadas por IA e por um revisor humano segundo um livro de códigos de argumentação, só de grupos em que todos aceitaram o termo.",
         "Vinheta ética antes e depois: a decisão escolhida e a justificativa escrita, respondidas em página própria (código da turma e e-mail), também pela turma de comparação, e a nota dada por IA e por docente sem saber se a resposta é do antes ou do depois.",
         "Saída da IA com modelo, provedor, hash do prompt, critérios e pesos da rubrica usada.",
         "Eventos de uso e perfil opcional.",

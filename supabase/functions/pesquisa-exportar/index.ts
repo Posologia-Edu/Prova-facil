@@ -8,6 +8,7 @@ import { adminClient, getUserId, unauthorized, forbidden } from "../_shared/auth
 import { chaveConfigurada, pseudonimo } from "../_shared/pseudonimo.ts";
 import { termoVigente } from "../_shared/research-project.ts";
 import { RUBRICA_VINHETA, RUBRICA_VINHETA_VERSAO } from "../_shared/pesquisa-vinheta.ts";
+import { unidadesDaSessao } from "../_shared/pesquisa-argumentos.ts";
 import { addLinha, chunk, contar, criarLimpador, novaTabela, type Exclusoes, type Tabela } from "../_shared/pesquisa-pseudo-export.ts";
 
 const corsHeaders = {
@@ -444,6 +445,32 @@ serve(async (req) => {
           });
         }
         tabelas.juri_pares = tPares;
+
+        // Argumentos escritos nos formulários do Júri (uma linha por resposta longa de campo). O texto só sai com "texto limpo".
+        const { data: livroArg } = await db.from("research_codebooks").select("id, version").eq("project_id", projectId).eq("scope", "argumentos").order("version", { ascending: false }).limit(1).maybeSingle();
+        // deno-lint-ignore no-explicit-any
+        const codsArg = livroArg ? await emBlocos(db, "research_codings", "session_id", sessoesDosCasos.map((s: any) => s.id), "message_id, code_id, source, codebook_id") : [];
+        const codDe = (unidade: string, fonte: string) => codsArg.find((c: any) => c.codebook_id === livroArg?.id && c.message_id === unidade && c.source === fonte)?.code_id;
+        const colsArg: Record<string, string> = {
+          unidade_id: "Id da unidade (resposta + campo)", resposta_id: "Id da resposta do formulário", sessao_id: "Sessão do júri (liga com juri_avaliacoes)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |",
+          papel: "Papel do grupo (acusação, defesa, júri)", formulario: "Título do formulário", campo: "Pergunta do formulário", caracteres: "Tamanho do texto (caracteres)", enviada_em: "Horário",
+          codigo_ia: "Código da IA no livro de argumentos", codigo_humano: "Código do revisor humano (só nas unidades revisadas)", livro_versao: "Versão do livro de códigos",
+        };
+        if (incluirTexto) colsArg.texto = "Texto escrito pelo aluno (limpo)";
+        const tArg = novaTabela(colsArg);
+        // deno-lint-ignore no-explicit-any
+        for (const sessao of sessoesDosCasos.map((s: any) => s.id as string)) {
+          for (const u of await unidadesDaSessao(db, sessao)) {
+            const membros = porGrupo.get(u.group_id) || [];
+            if (!incluiAtividade("juri_argumentos", u.enviada_em, membros)) continue;
+            addLinha(tArg, {
+              unidade_id: u.unidade_id, resposta_id: u.response_id, sessao_id: u.session_id, grupo_pesq: (await Promise.all(membros.map(pseudo))).join("|"), papel: u.papel,
+              formulario: u.formulario, campo: u.campo, caracteres: u.texto.length, enviada_em: u.enviada_em,
+              codigo_ia: codDe(u.unidade_id, "ia"), codigo_humano: codDe(u.unidade_id, "humano"), livro_versao: livroArg?.version, texto: incluirTexto ? texto(u.texto) : undefined,
+            });
+          }
+        }
+        tabelas.juri_argumentos = tArg;
       }
     }
 

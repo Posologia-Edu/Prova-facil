@@ -296,6 +296,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
         "Evaluaciones por criterio, con el papel evaluado y quién evaluó (compañero, IA o docente).",
         "Nota vigente (0 a 10), nota por criterio, y si la nota nació de la IA y si el docente la editó.",
         "Evaluación entre compañeros del mismo grupo (preparación, actuación y colaboración, de 0 a 5), con código de quien evaluó y de quien fue evaluado.",
+        "Respuestas escritas en los formularios del juicio simulado (texto sin nombre ni correo), que pueden ser codificadas por IA y por un revisor humano según un libro de códigos de argumentación, solo de grupos en los que todos aceptaron el consentimiento.",
         "Viñeta ética antes y después: la decisión elegida y la justificación escrita, respondidas en una página propia (código del grupo y correo), también por el grupo de comparación, y la nota dada por IA y por docente sin saber si la respuesta es del antes o del después.",
         "Salida de la IA con modelo, proveedor, hash del prompt, criterios y pesos de la rúbrica usada.",
         "Eventos de uso y perfil opcional.",

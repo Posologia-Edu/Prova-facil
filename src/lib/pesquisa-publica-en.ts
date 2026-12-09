@@ -296,6 +296,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
         "Assessments by criterion, with the role assessed and who assessed (peer, AI or teacher).",
         "Current grade (0 to 10), grade per criterion, whether the grade came from AI and whether the teacher edited it.",
         "Peer assessment among members of the same group (preparation, performance and collaboration, 0 to 5), with codes for who assessed and who was assessed.",
+        "Written answers in the mock trial forms (text without name or e-mail), which may be coded by AI and by a human reviewer using an argumentation codebook, only from groups in which everyone accepted the consent form.",
         "Ethics vignette before and after: the chosen decision and the written justification, answered on a dedicated page (class code and e-mail), also by the comparison class, and the grade given by AI and by a teacher without knowing whether the answer is from before or after.",
         "AI output with model, provider, prompt hash, criteria and weights of the rubric used.",
         "Usage events and optional profile.",
