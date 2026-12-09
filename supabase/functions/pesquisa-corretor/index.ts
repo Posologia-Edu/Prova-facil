@@ -3,7 +3,7 @@
 // nenhuma (nem da IA nem do docente), e grava só em research_correcoes (papel "segundo"). Nunca altera a nota real da prova.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
-import { normEmail, projetoColetando, termoVigente } from "../_shared/research-project.ts";
+import { elegivelNoProjeto, normEmail, projetoColetando, termoVigente } from "../_shared/research-project.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -57,6 +57,68 @@ async function itensElegiveis(db: Db, projectId: string) {
     itens.push({ sorteio_id: s.id, resposta: r });
   }
   return itens;
+}
+
+// ---- Cadeia (SOAP, Reconciliação, Documentação) -------------------------------------------------------------------------
+type ModCad = "soap" | "recon" | "doc";
+const MODULOS_CAD: ModCad[] = ["soap", "recon", "doc"];
+const REF_CAD: Record<ModCad, string> = { soap: "soap_responses", recon: "reconciliation_responses", doc: "documentation_v2_respostas" };
+const IA_CAD: Record<ModCad, string> = { soap: "soap_v2", recon: "recon_v2", doc: "doc_v2" };
+const PART_CAD: Record<"recon" | "doc", string> = { recon: "reconciliation_participants", doc: "documentation_participants" };
+const NOME_CAD: Record<ModCad, string> = { soap: "SOAP", recon: "Reconciliação", doc: "Documentação" };
+
+/**
+ * Respostas da cadeia na subamostra comum que podem ir à segunda corretora: autor (ou a dupla inteira) aceitou o termo,
+ * a atividade é posterior à aprovação do CEP e o texto de contexto que a IA recebeu foi guardado (é ele que a corretora lê).
+ */
+async function itensCadeia(db: Db, projectId: string) {
+  const { data: sorts } = await db.from("research_sorteios").select("id, ref_id, module, class_id, created_at")
+    .eq("project_id", projectId).in("module", MODULOS_CAD).eq("origem", "subamostra").order("created_at").limit(1500);
+  if (!sorts?.length) return [];
+  const itens: { sorteio_id: string; modulo: ModCad; ref_id: string }[] = [];
+  for (const modulo of MODULOS_CAD) {
+    const ss = sorts.filter((s: any) => s.module === modulo);
+    if (!ss.length) continue;
+    const ids = ss.map((s: any) => s.ref_id);
+    const { data: resps } = await db.from(REF_CAD[modulo])
+      .select(modulo === "soap" ? "id, room_id, participant_id, submitted_at" : "id, room_id, pair_index, submitted_at").in("id", ids);
+    const porId = new Map<string, any>((resps || []).map((r: any) => [r.id, r]));
+    const { data: comCtx } = await db.from("ai_outputs").select("ref_id").eq("module", IA_CAD[modulo]).in("ref_id", ids).not("output->>_contexto", "is", null);
+    const temCtx = new Set<string>((comCtx || []).map((c: any) => c.ref_id));
+
+    const emailsDe = new Map<string, string[]>();
+    if (modulo === "soap") {
+      const { data: ps } = await db.from("soap_participants").select("id, student_email").in("id", [...new Set<string>((resps || []).map((r: any) => r.participant_id))]);
+      const e = new Map<string, string>((ps || []).map((p: any) => [p.id, normEmail(p.student_email)]));
+      for (const r of resps || []) emailsDe.set(r.id, [e.get(r.participant_id) || ""].filter(Boolean));
+    } else {
+      const { data: ps } = await db.from(PART_CAD[modulo]).select("room_id, pair_index, student_email").in("room_id", [...new Set<string>((resps || []).map((r: any) => r.room_id))]);
+      for (const r of resps || []) emailsDe.set(r.id, (ps || []).filter((p: any) => p.room_id === r.room_id && p.pair_index === r.pair_index).map((p: any) => normEmail(p.student_email)).filter(Boolean));
+    }
+
+    for (const s of ss) {
+      const r = porId.get(s.ref_id);
+      const emails = emailsDe.get(s.ref_id) || [];
+      if (!r || !temCtx.has(s.ref_id) || !emails.length || !s.class_id) continue;
+      const v = await elegivelNoProjeto(db, { projectId, classId: s.class_id, modulo, email: emails[0], atividadeEm: r.submitted_at || s.created_at, grupoEmails: emails });
+      if (v.ok) itens.push({ sorteio_id: s.id, modulo, ref_id: s.ref_id });
+    }
+  }
+  return itens;
+}
+
+/** Nota de 0 a 10 a partir das pontuações 0–4 por critério, pela mesma regra da sugestão da IA (peso x nota/4, critério N/A fora). */
+function notaDosCriterios(criterios: any[], respostas: Record<string, number | "__na__">): number {
+  let ganho = 0, maxTotal = 0, maxAplicavel = 0;
+  for (const c of criterios) {
+    const peso = Number(c.peso) || 0;
+    maxTotal += peso;
+    const n = respostas[String(c.id)];
+    if (n === undefined || n === "__na__") continue;
+    maxAplicavel += peso;
+    ganho += (peso * Number(n)) / 4;
+  }
+  return maxAplicavel > 0 ? Math.round((ganho / maxAplicavel) * maxTotal * 100) / 100 : 0;
 }
 
 const AMOSTRA_FEEDBACK = 30; // por turma
@@ -164,6 +226,57 @@ serve(async (req) => {
         comentario: typeof b.comentario === "string" ? b.comentario.trim().slice(0, 2000) || null : null,
       });
       if (error) return json({ error: error.message }, 409);
+      return json({ ok: true });
+    }
+
+    // ---- Correção às cegas da cadeia (lote 7) ------------------------------------------------------------------------
+    if (action === "fila_cadeia" || action === "item_cadeia" || action === "gravar_cadeia") {
+      const cad = await itensCadeia(db, cor.project_id);
+      const ids = cad.map((i) => i.sorteio_id);
+      const { data: feitasRows } = ids.length ? await db.from("research_correcoes").select("sorteio_id, confirmed_at").eq("role", "segundo").in("sorteio_id", ids) : { data: [] };
+      const feitas = new Set<string>((feitasRows || []).filter((c: any) => c.confirmed_at).map((c: any) => c.sorteio_id));
+      if (action === "fila_cadeia") return json({ itens: cad.map((i, n) => ({ id: i.sorteio_id, numero: n + 1, feita: feitas.has(i.sorteio_id), rotulo: NOME_CAD[i.modulo] })) });
+
+      const sid = typeof b.sorteio_id === "string" && UUID.test(b.sorteio_id) ? b.sorteio_id : null;
+      const it = sid ? cad.find((i) => i.sorteio_id === sid) : null;
+      if (!it) return json({ error: "Documento não disponível para correção." }, 404);
+      const { data: saida } = await db.from("ai_outputs").select("rubric, contexto:output->>_contexto").eq("module", IA_CAD[it.modulo]).eq("ref_id", it.ref_id)
+        .not("output->>_contexto", "is", null).order("created_at", { ascending: false }).limit(1).maybeSingle();
+      const criterios: any[] = Array.isArray(saida?.rubric) ? saida.rubric : [];
+      if (!saida?.contexto || !criterios.length) return json({ error: "Documento não disponível para correção." }, 404);
+      const { data: ex } = await db.from("research_correcoes").select("id, confirmed_at").eq("sorteio_id", it.sorteio_id).eq("role", "segundo").maybeSingle();
+
+      if (action === "item_cadeia") {
+        if (!ex) await db.from("research_correcoes").insert({ sorteio_id: it.sorteio_id, role: "segundo", corretor_id: cor.id, opened_at: new Date().toISOString() });
+        return json({
+          numero: cad.indexOf(it) + 1,
+          rotulo: NOME_CAD[it.modulo],
+          contexto: String(saida.contexto),
+          criterios: criterios.map((c: any) => ({ id: String(c.id), criterio: String(c.criterio || c.label || c.id), ancoras: String(c.ancoras || ""), peso: Number(c.peso) || 0, allow_na: !!c.allow_na })),
+          feita: !!ex?.confirmed_at,
+        });
+      }
+
+      if (ex?.confirmed_at) return json({ error: "Este documento já foi corrigido por você." }, 409);
+      const recebidas = b.respostas && typeof b.respostas === "object" && !Array.isArray(b.respostas) ? b.respostas as Record<string, unknown> : {};
+      const respostas: Record<string, number | "__na__"> = {};
+      for (const c of criterios) {
+        const v = recebidas[String(c.id)];
+        if (v === "__na__" && c.allow_na) { respostas[String(c.id)] = "__na__"; continue; }
+        const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+        if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 4) return json({ error: "Pontue todos os critérios (0 a 4)." }, 400);
+        respostas[String(c.id)] = n;
+      }
+      const nota = notaDosCriterios(criterios, respostas);
+      const agora = new Date().toISOString();
+      const dados = { nota_final: nota, confirmed_at: agora, detalhe_final: respostas, corretor_id: cor.id };
+      if (ex) {
+        const { error } = await db.from("research_correcoes").update(dados).eq("id", ex.id);
+        if (error) return json({ error: error.message }, 409);
+      } else {
+        const { error } = await db.from("research_correcoes").insert({ sorteio_id: it.sorteio_id, role: "segundo", opened_at: agora, ...dados });
+        if (error) return json({ error: error.message }, 409);
+      }
       return json({ ok: true });
     }
 

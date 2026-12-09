@@ -20,7 +20,7 @@ async function chamar(token: string, body: Record<string, unknown>) {
   return data;
 }
 
-type Fila = { id: string; numero: number; feita: boolean }[];
+type Fila = { id: string; numero: number; feita: boolean; rotulo?: string }[];
 
 const PERGUNTAS_FEEDBACK: { id: "fidelidade" | "ausencias" | "tom"; texto: string; ajuda: string }[] = [
   { id: "fidelidade", texto: "Fidelidade às anotações do professor", ajuda: "1 = foge do que o professor anotou; 5 = diz o que ele anotou, sem desvio." },
@@ -32,9 +32,11 @@ export default function CorretorPesquisa() {
   const { token = "" } = useParams();
   const [filaProvas, setFilaProvas] = useState<Fila | null>(null);
   const [filaFeedback, setFilaFeedback] = useState<Fila | null>(null);
+  const [filaCadeia, setFilaCadeia] = useState<Fila | null>(null);
+  const [pont, setPont] = useState<Record<string, number | "__na__">>({});
   const [erro, setErro] = useState("");
   const [aceito, setAceito] = useState<boolean | null>(null);
-  const [aba, setAba] = useState<"provas" | "feedback">("provas");
+  const [aba, setAba] = useState<"provas" | "feedback" | "cadeia">("provas");
   const [aberto, setAberto] = useState<any>(null);
   const [abertoId, setAbertoId] = useState("");
   const [nota, setNota] = useState("");
@@ -48,6 +50,7 @@ export default function CorretorPesquisa() {
       if (!est.aceito) { setErro(""); return; }
       setFilaProvas((await chamar(token, { action: "fila" })).itens);
       setFilaFeedback((await chamar(token, { action: "fila_feedback" })).itens);
+      setFilaCadeia((await chamar(token, { action: "fila_cadeia" })).itens);
       setErro("");
     } catch (e: any) { setErro(e.message); }
   }, [token]);
@@ -56,8 +59,8 @@ export default function CorretorPesquisa() {
   const abrir = async (id: string) => {
     setOcupado(true);
     try {
-      setAberto(await chamar(token, { action: aba === "provas" ? "item" : "item_feedback", sorteio_id: id }));
-      setAbertoId(id); setNota(""); setAval({});
+      setAberto(await chamar(token, { action: aba === "provas" ? "item" : aba === "feedback" ? "item_feedback" : "item_cadeia", sorteio_id: id }));
+      setAbertoId(id); setNota(""); setAval({}); setPont({});
     } catch (e: any) { toast.error(e.message); }
     setOcupado(false);
   };
@@ -66,7 +69,9 @@ export default function CorretorPesquisa() {
     try {
       await chamar(token, aba === "provas"
         ? { action: "gravar", sorteio_id: abertoId, nota }
-        : { action: "gravar_feedback", sorteio_id: abertoId, ...aval });
+        : aba === "feedback"
+          ? { action: "gravar_feedback", sorteio_id: abertoId, ...aval }
+          : { action: "gravar_cadeia", sorteio_id: abertoId, respostas: pont });
       toast.success("Gravado.");
       setAberto(null);
       await carregar();
@@ -80,7 +85,8 @@ export default function CorretorPesquisa() {
     setOcupado(false);
   };
 
-  const fila = aba === "provas" ? filaProvas : filaFeedback;
+  const fila = aba === "provas" ? filaProvas : aba === "feedback" ? filaFeedback : filaCadeia;
+  const cadeiaCompleta = aba === "cadeia" && !!aberto?.criterios && aberto.criterios.every((c: any) => pont[c.id] !== undefined);
   const pendentes = (fila || []).filter((i) => !i.feita);
   const feedbackCompleto = PERGUNTAS_FEEDBACK.every((p) => aval[p.id]) && !!aval.invencao;
   const temFeedback = (filaFeedback?.length || 0) > 0;
@@ -115,11 +121,12 @@ export default function CorretorPesquisa() {
           <div className="flex gap-2">
             <Button size="sm" variant={aba === "provas" ? "default" : "outline"} onClick={() => setAba("provas")}>Provas ({temProvas ? filaProvas.filter((i) => !i.feita).length : 0})</Button>
             <Button size="sm" variant={aba === "feedback" ? "default" : "outline"} onClick={() => setAba("feedback")}>Feedback da anamnese ({temFeedback ? (filaFeedback || []).filter((i) => !i.feita).length : 0})</Button>
+            <Button size="sm" variant={aba === "cadeia" ? "default" : "outline"} onClick={() => setAba("cadeia")}>SOAP, Reconciliação e Documentação ({(filaCadeia || []).filter((i) => !i.feita).length})</Button>
           </div>
           <p className="text-sm">{pendentes.length} para avaliar, {(fila || []).length - pendentes.length} já feita(s).</p>
           {(fila || []).map((i) => (
             <div key={i.id} className="flex items-center justify-between rounded-md border p-2.5 text-sm">
-              <span>{aba === "provas" ? "Resposta" : "Feedback"} {i.numero}{i.feita ? " (feita)" : ""}</span>
+              <span>{aba === "provas" ? "Resposta" : aba === "feedback" ? "Feedback" : i.rotulo || "Documento"} {i.numero}{i.feita ? " (feita)" : ""}</span>
               {!i.feita && <Button size="sm" variant="outline" disabled={ocupado} onClick={() => abrir(i.id)}>Abrir</Button>}
             </div>
           ))}
@@ -142,6 +149,30 @@ export default function CorretorPesquisa() {
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setAberto(null)} disabled={ocupado}>Voltar</Button>
             <Button onClick={gravar} disabled={ocupado || nota.trim() === ""}>Gravar nota</Button>
+          </div>
+        </div>
+      )}
+
+      {aberto && aba === "cadeia" && (
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">Leia o material abaixo (o que o aluno ou a dupla produziu, com o caso e o gabarito) e pontue cada critério de 0 a 4. Você não vê nota nenhuma de ninguém, nem de IA.</p>
+          <div><Label className="text-xs uppercase">{aberto.rotulo} {aberto.numero}</Label>
+            <pre className="mt-1 max-h-[28rem] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-sans text-sm">{aberto.contexto}</pre></div>
+          {aberto.criterios.map((c: any) => (
+            <div key={c.id} className="space-y-1.5 rounded-md border p-3">
+              <Label>{c.criterio}</Label>
+              {c.ancoras && <p className="text-xs text-muted-foreground">{c.ancoras}</p>}
+              <div className="flex flex-wrap gap-1">
+                {[0, 1, 2, 3, 4].map((n) => (
+                  <Button key={n} type="button" size="sm" className="h-8 w-8 p-0" variant={pont[c.id] === n ? "default" : "outline"} onClick={() => setPont((a) => ({ ...a, [c.id]: n }))}>{n}</Button>
+                ))}
+                {c.allow_na && <Button type="button" size="sm" variant={pont[c.id] === "__na__" ? "default" : "outline"} onClick={() => setPont((a) => ({ ...a, [c.id]: "__na__" }))}>Não se aplica</Button>}
+              </div>
+            </div>
+          ))}
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setAberto(null)} disabled={ocupado}>Voltar</Button>
+            <Button onClick={gravar} disabled={ocupado || !cadeiaCompleta}>Gravar pontuação</Button>
           </div>
         </div>
       )}

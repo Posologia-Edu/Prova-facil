@@ -312,7 +312,7 @@ Pontue agora e retorne o JSON.`;
     if (sit?.sort.arm === "cego") {
       const gravou = await logAiOutput({
         module: "recon_v2", functionName: "grade-recon-v2", refTable: "reconciliation_responses", refId: String(response_id), actorUserId: userId,
-        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "recon_v2", rubric: criterios, output: { ...parsed, _avaliacao: avaliacao, _nota: sugerida },
+        meta: aiMeta, systemPrompt: SYSTEM, input: userMsg, rubricVersion: "recon_v2", rubric: criterios, output: { ...parsed, _avaliacao: avaliacao, _nota: sugerida, _contexto: userMsg.split("\n\n[CRITÉRIOS]")[0] },
       });
       if (!gravou) return json({ error: "Não foi possível guardar a sugestão da IA no registro de pesquisa. Tente de novo." }, 500);
       return json({ cego: true });

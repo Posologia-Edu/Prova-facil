@@ -792,11 +792,18 @@ export default function ExamEditorPage() {
   };
 
   const finishedSessions = sessions.filter(s => s.status === "submitted" || s.status === "graded" || s.status === "finished");
-  const avgScore = finishedSessions.length > 0
-    ? finishedSessions.reduce((sum, s) => sum + ((Number(s.total_score) || 0) / (Number(s.max_score) || 1)) * 100, 0) / finishedSessions.length
+  // Em experimento de correção, a dissertativa ainda não revisada vale 0 no total do aluno: essas provas ficam fora das médias
+  // e da análise de itens até o docente terminar de corrigir (senão a nota média e a discriminação saem distorcidas).
+  const emRevisaoIds = useMemo(
+    () => new Set(statsAnswers.filter((a) => a.grading_status === "ai_blind" || a.grading_status === "ai_assist").map((a: any) => a.session_id as string)),
+    [statsAnswers],
+  );
+  const analyzedSessions = finishedSessions.filter((s) => !emRevisaoIds.has(s.id));
+  const avgScore = analyzedSessions.length > 0
+    ? analyzedSessions.reduce((sum, s) => sum + ((Number(s.total_score) || 0) / (Number(s.max_score) || 1)) * 100, 0) / analyzedSessions.length
     : 0;
-  const passRate = finishedSessions.length > 0
-    ? (finishedSessions.filter(s => ((Number(s.total_score) || 0) / (Number(s.max_score) || 1)) >= 0.6).length / finishedSessions.length) * 100
+  const passRate = analyzedSessions.length > 0
+    ? (analyzedSessions.filter(s => ((Number(s.total_score) || 0) / (Number(s.max_score) || 1)) >= 0.6).length / analyzedSessions.length) * 100
     : 0;
 
   const qStats = useMemo(() => {
@@ -816,9 +823,9 @@ export default function ExamEditorPage() {
 
   const [openItems, setOpenItems] = useState<Set<string>>(new Set());
   const itemStats = useMemo(() => {
-    const finishedIds = new Set(finishedSessions.map((s) => s.id));
+    const finishedIds = new Set(analyzedSessions.map((s) => s.id));
     const stats = analyzeItems(
-      finishedSessions as any,
+      analyzedSessions as any,
       statsAnswers.filter((a: any) => finishedIds.has(a.session_id)) as any,
       overrides as any
     );
@@ -826,7 +833,7 @@ export default function ExamEditorPage() {
     return stats
       .map((s) => ({ ...s, order: order.get(s.questionId) ?? 999 }))
       .sort((a, b) => a.order - b.order);
-  }, [finishedSessions, statsAnswers, overrides, questions]);
+  }, [analyzedSessions, statsAnswers, overrides, questions]);
 
   const blueprintItems = useMemo(() => {
     const bankById = new Map(bankQuestions.map((b) => [b.id, b]));
