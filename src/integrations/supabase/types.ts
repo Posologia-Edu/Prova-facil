@@ -6918,6 +6918,7 @@ export type Database = {
       }
       research_corretores: {
         Row: {
+          aceite_em: string | null
           created_at: string
           id: string
           label: string
@@ -6928,6 +6929,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          aceite_em?: string | null
           created_at?: string
           id?: string
           label: string
@@ -6937,6 +6939,7 @@ export type Database = {
           token_hash: string
         }
         Update: {
+          aceite_em?: string | null
           created_at?: string
           id?: string
           label?: string
