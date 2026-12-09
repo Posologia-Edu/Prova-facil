@@ -6667,6 +6667,7 @@ export type Database = {
           id: string
           name: string
           project_id: string
+          scope: string
           version: number
         }
         ComputedFields: never
@@ -6676,6 +6677,7 @@ export type Database = {
           id?: string
           name: string
           project_id: string
+          scope?: string
           version?: number
         }
         Update: {
@@ -6684,6 +6686,7 @@ export type Database = {
           id?: string
           name?: string
           project_id?: string
+          scope?: string
           version?: number
         }
         Relationships: [
