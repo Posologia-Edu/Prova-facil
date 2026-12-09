@@ -296,6 +296,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
         "Assessments by criterion, with the role assessed and who assessed (peer, AI or teacher).",
         "Current grade (0 to 10), grade per criterion, whether the grade came from AI and whether the teacher edited it.",
         "Peer assessment among members of the same group (preparation, performance and collaboration, 0 to 5), with codes for who assessed and who was assessed.",
+        "Ethics vignette before and after: the chosen decision and the written justification, answered on a dedicated page (class code and e-mail), also by the comparison class, and the grade given by AI and by a teacher without knowing whether the answer is from before or after.",
         "AI output with model, provider, prompt hash, criteria and weights of the rubric used.",
         "Usage events and optional profile.",
       ],
@@ -316,6 +317,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       limites: [
         "The AI's original grade is now stored with every new grading, and the package carries it next to the current one. For gradings made before that, if the teacher edited, the original grade does not exist.",
         "The second judge only runs in sessions owned by the project administrator.",
+        "The ethics vignette rubric belongs to the project and has no psychometric validation: confidence in the grade comes from agreement between AI and teacher on a subsample. Both rounds use the same case, so part of the change may be recall; the design therefore depends on the comparison class.",
         "Peer assessment measures each member's contribution within their own group, not the group's performance. Comparing it with the group grade shows association, not agreement between assessors.",
         "The unit is the group, and analyses must handle the dependence between members.",
         "None of these features has been used with real data yet.",

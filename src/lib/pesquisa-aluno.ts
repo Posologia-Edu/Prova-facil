@@ -42,7 +42,7 @@ export async function pesquisaAluno(cvpId: string, body: Record<string, unknown>
 
 /** Credencial de um módulo (PIN da sala + e-mail). No Paciente Virtual também vai o id da sala (cvpId). */
 // Na prova não há PIN de sala: a credencial é a sessão da prova do aluno (sessionId) e o e-mail dela.
-export interface CredencialPesquisa { modulo: "vp" | "anamnese" | "soap" | "recon" | "doc" | "juri" | "prova"; pin: string; email: string; cvpId?: string; sessionId?: string }
+export interface CredencialPesquisa { modulo: "vp" | "anamnese" | "soap" | "recon" | "doc" | "juri" | "prova" | "vinheta"; pin: string; email: string; cvpId?: string; sessionId?: string }
 
 /** Mesma chamada, com a credencial de qualquer módulo. */
 export async function pesquisaAlunoCred(cred: CredencialPesquisa, body: Record<string, unknown>): Promise<any> {

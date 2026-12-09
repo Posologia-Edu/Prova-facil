@@ -117,6 +117,7 @@ import VPAnalytics from "./pages/VPAnalytics";
 import VPResearch from "./pages/VPResearch";
 import Features from "./pages/Features";
 import PesquisaEducacional from "./pages/PesquisaEducacional";
+import PesquisaVinheta from "./pages/PesquisaVinheta";
 import CorretorPesquisa from "./pages/CorretorPesquisa";
 import PercepcaoFeedback from "./pages/PercepcaoFeedback";
 import PesquisaEducacionalModulo from "./pages/PesquisaEducacionalModulo";
@@ -604,6 +605,7 @@ export default function SystemRoutes() {
       <Route path="/funcionalidades" element={<Features />} />
       <Route path="/corretor/:token" element={<CorretorPesquisa />} />
       <Route path="/percepcao-feedback" element={<PercepcaoFeedback />} />
+      <Route path="/pesquisa-vinheta" element={<StudentA11yShell><PesquisaVinheta /></StudentA11yShell>} />
       <Route path="/pesquisa-educacional" element={<PesquisaEducacional />} />
       <Route path="/pesquisa-educacional/:slug" element={<PesquisaEducacionalModulo />} />
       <Route path="/planos" element={<PublicPricing />} />

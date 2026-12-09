@@ -7,6 +7,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, getUserId, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { chaveConfigurada, pseudonimo } from "../_shared/pseudonimo.ts";
 import { termoVigente } from "../_shared/research-project.ts";
+import { RUBRICA_VINHETA, RUBRICA_VINHETA_VERSAO } from "../_shared/pesquisa-vinheta.ts";
 import { addLinha, chunk, contar, criarLimpador, novaTabela, type Exclusoes, type Tabela } from "../_shared/pesquisa-pseudo-export.ts";
 
 const corsHeaders = {
@@ -131,6 +132,9 @@ serve(async (req) => {
     tabelas.participantes = tPart;
 
     const refsIa: { modulo: string; ids: string[] }[] = [];
+    // deno-lint-ignore no-explicit-any
+    const extrasPacote: Record<string, any> = {};
+    const vnotasIa2 = new Map<string, number>(); // primeira nota da IA na vinheta, por resposta (base do par IA x IA)
     // notas originais da IA no Júri (só as que o docente não editou), por sessão e papel
     const juriOriginal = new Map<string, number>();
     const paresIa: Record<string, unknown>[] = [];
@@ -698,6 +702,49 @@ serve(async (req) => {
       }
     }
 
+    // ---- Vinheta ética pré/pós (estudo E6) --------------------------------------------------------------------------------
+    {
+      const { data: vg } = await db.from("research_vignettes").select("*").eq("project_id", projectId).maybeSingle();
+      if (vg) {
+        const { data: vresps } = await db.from("research_vignette_responses").select("*").eq("project_id", projectId).order("submitted_at").limit(20000);
+        const { data: vnotas } = await db.from("research_vignette_scores").select("*").eq("project_id", projectId);
+        // deno-lint-ignore no-explicit-any
+        const nota = (id: string, s: string) => (vnotas || []).find((n: any) => n.response_id === id && n.scorer === s);
+        const turmaDoAluno = new Map<string, string>();
+        // deno-lint-ignore no-explicit-any
+        for (const r of roster as any[]) turmaDoAluno.set(norm(r.student_email), r.class_id);
+        const colsV: Record<string, string> = {
+          resposta_id: "Id da resposta", id_pesq: "Código do aluno", condicao_turma: "Condição do estudo da turma (ex.: com Júri, sem Júri)", momento: "pre (antes) ou pos (depois)",
+          decisao: "Opção escolhida (a, b, c...); o texto das opções está em vinheta.json", enviada_em: "Horário",
+          nota_ia: "Nota da IA (0 a 10, rubrica fixa, IA cega ao momento e à turma)", nota_ia2: "Nota do segundo juiz (outro provedor, 0 a 10)",
+          nota_docente: "Nota do docente (0 a 10), só na subamostra cega", criterios_ia: "Nota da IA por critério (JSON)", provedor_ia: "Provedor da primeira correção", modelo_ia: "Modelo da primeira correção",
+          na_subamostra_docente: "A resposta pertence à subamostra do docente",
+        };
+        if (incluirTexto) colsV.justificativa = "Justificativa escrita (texto limpo)";
+        const tV = novaTabela(colsV);
+        const idsV: string[] = [];
+        for (const r of vresps || []) {
+          const email = norm(r.student_email);
+          if (!aceitou(email)) { contar(exclusoes, "vinheta", "sem_aceite_ou_revogado"); continue; }
+          if (!incluiAtividade("vinheta", r.submitted_at, [email])) continue;
+          const ia = nota(r.id, "ia"), ia2 = nota(r.id, "ia2"), doc = nota(r.id, "docente");
+          const id = await pseudo(email);
+          idsV.push(r.id);
+          if (ia) vnotasIa2.set(r.id, Number(ia.score));
+          addLinha(tV, {
+            resposta_id: r.id, id_pesq: id, condicao_turma: classes.get(turmaDoAluno.get(email) || "")?.cond, momento: r.moment, decisao: r.decision, enviada_em: r.submitted_at,
+            nota_ia: ia?.score, nota_ia2: ia2?.score, nota_docente: doc?.score, criterios_ia: ia?.criteria, provedor_ia: ia?.provider, modelo_ia: ia?.model,
+            na_subamostra_docente: parseInt(String(r.id).replace(/-/g, "").slice(-6), 16) % 100 < 25, justificativa: incluirTexto ? texto(r.justification) : undefined,
+          });
+          if (ia && doc) paresIa.push({ modulo: "vinheta", ref_id: r.id, id_pesq: id, nota_ia: ia.score, nota_humana: doc.score, ajustada_pelo_docente: Number(ia.score) !== Number(doc.score), escala: "0-10", subamostra: true });
+        }
+        tabelas.vinheta_respostas = tV;
+        refsIa.push({ modulo: "vinheta", ids: idsV });
+        // O texto do caso e das opções não é dado de aluno: vai no pacote junto da rubrica para o método ser reproduzível.
+        extrasPacote.vinheta = { titulo: vg.title, caso: vg.scenario, pergunta: vg.question, opcoes: vg.options, pedido_de_justificativa: vg.justification_prompt, rubrica_versao: RUBRICA_VINHETA_VERSAO, rubrica: RUBRICA_VINHETA };
+      }
+    }
+
     // ---- pares IA x humano e registro da IA -----------------------------------------------------------------------------
     const todosRefs = refsIa.flatMap((r) => r.ids);
     const outs = todosRefs.length ? await emBlocos(db, "ai_outputs", "ref_id", todosRefs) : [];
@@ -752,6 +799,11 @@ serve(async (req) => {
         // Nota final (0 a 10) do Paciente Virtual: a original da IA vem do par IA x docente da sessão.
         const par: any = paresIa.find((p: any) => p.modulo === "vp" && p.ref_id === j.ref_id);
         linhasNotas.push({ papel: "", n1: par?.nota_ia ?? null, n2: j.output?._nota ?? null, escala: "0-10 (nota final)" });
+      } else if (base === "vinheta") {
+        // deno-lint-ignore no-explicit-any
+        const par: any = paresIa.find((p: any) => p.modulo === "vinheta" && p.ref_id === j.ref_id);
+        const primeira = (vnotasIa2.get(j.ref_id) ?? null);
+        linhasNotas.push({ papel: "", n1: par?.nota_ia ?? primeira, n2: j.output?._nota ?? null, escala: "0-10" });
       } else if (base === "vp") {
         linhasNotas.push({ papel: "", n1: orig ? (orig.output?._nota ?? dimsIdcg(orig.output)) : null, n2: j.output?._nota ?? null, escala: "1-5 (IDCG)" });
       } else {
@@ -813,6 +865,7 @@ serve(async (req) => {
       alunos: cont,
       exclusoes,
       instrumentos,
+      ...extrasPacote,
       turmas: classIds.map((c) => ({ modulos: [...classes.get(c)!.modules], condicao: classes.get(c)!.cond })),
       tabelas,
     });

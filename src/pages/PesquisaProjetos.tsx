@@ -17,6 +17,7 @@ import { saveAs } from "file-saver";
 import { montarZip, type ExportResposta } from "@/lib/pesquisa-export";
 import { concordancia, fmt, icBootstrap, type ParNotas } from "@/lib/pesquisa-concordancia";
 import { rascunhoMetodos } from "@/lib/pesquisa-metodos";
+import { VinhetaCard } from "@/components/pesquisa/VinhetaCard";
 
 const MODULOS: Record<string, string> = {
   vp: "Paciente Virtual", anamnese: "Anamnese", soap: "SOAP", recon: "Reconciliação", doc: "Documentação", juri: "Júri Simulado", osce: "OSCE", prova: "Provas",
@@ -277,6 +278,8 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
       <CorretoresCard projectId={id} corretores={d.corretores || []} onChange={carregar} />
 
       <InstrumentosCard projectId={id} instrumentos={d.instrumentos || []} modulosProjeto={[...new Set<string>((d.turmas || []).flatMap((t: any) => t.modules || []))]} encerrado={p.status === "encerrado"} onChange={carregar} />
+
+      {(d.turmas || []).some((t: any) => (t.modules || []).includes("juri")) && <VinhetaCard projectId={id} rascunho={rascunho} encerrado={p.status === "encerrado"} />}
 
       <Card>
         <CardHeader><CardTitle className="text-base">Termo de consentimento</CardTitle></CardHeader>

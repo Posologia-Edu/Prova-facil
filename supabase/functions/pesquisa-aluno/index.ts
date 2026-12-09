@@ -6,6 +6,7 @@
 //  decidir     aceita ou recusa a versão vigente do termo de um projeto
 //  revogar     retira o aceite (vale para as análises futuras)
 //  instrumento_responder   responde um instrumento pré ou pós (os devidos vêm em "pendentes")
+//  vinheta_responder       (só modulo "vinheta": código da turma + e-mail) responde a vinheta ética do estudo E6, antes ou depois
 //  perfil_ler / perfil_salvar   covariáveis opcionais (curso, experiência, uso de IA) do aluno em um projeto
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient } from "../_shared/auth-guard.ts";
@@ -26,7 +27,12 @@ const USO_IA = ["nunca", "raramente", "as_vezes", "frequente"];
 // deno-lint-ignore no-explicit-any
 type Db = any;
 
-async function projetosDoAluno(db: Db, classId: string, modulo: string) {
+async function projetosDoAluno(db: Db, classId: string, modulo: string, projetoDaVinheta?: string) {
+  if (modulo === "vinheta") {
+    // O código da turma já escolheu o projeto.
+    const { data: p } = await db.from("research_projects").select("id, title, description, status, cep_number, cep_approved_at").eq("id", projetoDaVinheta || "").maybeSingle();
+    return p && projetoColetando(p) ? [p] : [];
+  }
   const { data: vincs } = await db.from("research_project_classes").select("project_id, modules").eq("class_id", classId);
   const ids = (vincs || []).filter((v: any) => (v.modules || []).includes(modulo)).map((v: any) => v.project_id);
   if (!ids.length) return [];
@@ -39,20 +45,36 @@ serve(async (req) => {
   try {
     const b = await req.json().catch(() => ({}));
     const action = String(b.action || "");
-    if (!["pendentes", "decidir", "revogar", "perfil_ler", "perfil_salvar", "instrumento_responder"].includes(action)) return json({ error: "Ação inválida" }, 400);
+    if (!["pendentes", "decidir", "revogar", "perfil_ler", "perfil_salvar", "instrumento_responder", "vinheta_responder"].includes(action)) return json({ error: "Ação inválida" }, 400);
     const db = adminClient();
     const eu = await identificarAluno(db, b);
     if (!eu) return json({ ok: false, motivo: "acesso" });
+    const projetoVinheta = eu.modulo === "vinheta" ? eu.salaId : undefined;
 
     if (action === "pendentes") {
-      const projs = await projetosDoAluno(db, eu.classId, eu.modulo);
+      const projs = await projetosDoAluno(db, eu.classId, eu.modulo, projetoVinheta);
       const out = [];
       for (const p of projs) {
         const d = await decisaoDoAluno(db, p.id, eu.email);
         if (!d.termo) continue; // projeto sem termo publicado não pergunta nada
+        // Vinheta (estudo E6): o "antes" fica aberto; o "depois" só quando o docente libera para a turma. Uma resposta de cada.
+        let vinheta: unknown = null;
+        if (eu.modulo === "vinheta" && d.decisao === "aceito") {
+          const { data: vg } = await db.from("research_vignettes").select("*").eq("project_id", p.id).maybeSingle();
+          if (vg) {
+            const { data: feitas } = await db.from("research_vignette_responses").select("moment").eq("vignette_id", vg.id).eq("student_email", eu.email);
+            const ja = new Set((feitas || []).map((f: any) => f.moment));
+            const { data: vinc } = await db.from("research_project_classes").select("vinheta_pos_aberta").eq("project_id", p.id).eq("class_id", eu.classId).maybeSingle();
+            const momento = !ja.has("pre") ? "pre" : (!ja.has("pos") && vinc?.vinheta_pos_aberta ? "pos" : null);
+            vinheta = {
+              vignette_id: vg.id, moment: momento, feitas: [...ja],
+              ...(momento ? { title: vg.title, scenario: vg.scenario, question: vg.question, options: vg.options, justification_prompt: vg.justification_prompt } : {}),
+            };
+          }
+        }
         // Instrumentos devidos: só para quem aceitou. O "pós" só aparece depois de concluir a atividade do módulo.
         const devidos: unknown[] = [];
-        if (d.decisao === "aceito") {
+        if (d.decisao === "aceito" && eu.modulo !== "vinheta") {
           const { data: instrs } = await db.from("research_instruments").select("*").eq("project_id", p.id).eq("module", eu.modulo);
           if (instrs?.length) {
             const { data: feitas } = await db.from("research_instrument_responses").select("instrument_id, moment").eq("project_id", p.id).eq("student_email", eu.email);
@@ -71,6 +93,7 @@ serve(async (req) => {
           }
         }
         out.push({
+          vinheta,
           instrumentos: devidos,
           project_id: p.id, title: p.title, description: p.description, cep_number: p.cep_number,
           termo: { id: d.termo.id, version: d.termo.version, body: d.termo.body }, decisao: d.decisao,
@@ -81,11 +104,34 @@ serve(async (req) => {
 
     const projectId = typeof b.project_id === "string" && UUID.test(b.project_id) ? b.project_id : null;
     if (!projectId) return json({ error: "project_id inválido" }, 400);
-    const projs = await projetosDoAluno(db, eu.classId, eu.modulo);
+    const projs = await projetosDoAluno(db, eu.classId, eu.modulo, projetoVinheta);
     if (!projs.some((p: any) => p.id === projectId)) return json({ ok: false, motivo: "projeto" });
     const termo = await termoVigente(db, projectId);
     if (!termo) return json({ ok: false, motivo: "termo" });
     const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim().slice(0, 64) || null;
+
+    if (action === "vinheta_responder") {
+      if (eu.modulo !== "vinheta") return json({ ok: false, motivo: "acesso" });
+      const atual = await decisaoDoAluno(db, projectId, eu.email);
+      if (atual.decisao !== "aceito") return json({ ok: false, motivo: "sem_aceite" });
+      const { data: vg } = await db.from("research_vignettes").select("*").eq("project_id", projectId).maybeSingle();
+      if (!vg || b.vignette_id !== vg.id) return json({ ok: false, motivo: "vinheta" });
+      const momento = b.moment === "pre" || b.moment === "pos" ? b.moment : null;
+      if (!momento) return json({ error: "Dados inválidos" }, 400);
+      if (momento === "pos") {
+        const { data: vinc } = await db.from("research_project_classes").select("vinheta_pos_aberta").eq("project_id", projectId).eq("class_id", eu.classId).maybeSingle();
+        if (!vinc?.vinheta_pos_aberta) return json({ ok: false, motivo: "ainda_nao" });
+      }
+      const decisao = typeof b.decision === "string" ? b.decision : "";
+      if (!(vg.options as { id: string }[]).some((o) => o.id === decisao)) return json({ error: "Escolha uma das opções" }, 400);
+      const justificativa = typeof b.justification === "string" ? b.justification.trim().slice(0, 4000) : "";
+      if (justificativa.length < 30) return json({ error: "Escreva a justificativa (ao menos algumas frases)." }, 400);
+      const { error } = await db.from("research_vignette_responses").insert({
+        project_id: projectId, vignette_id: vg.id, moment: momento, student_email: eu.email, decision: decisao, justification: justificativa,
+      });
+      if (error) return json(error.code === "23505" ? { ok: true, ja_respondido: true } : { error: error.message }, error.code === "23505" ? 200 : 500);
+      return json({ ok: true });
+    }
 
     if (action === "instrumento_responder") {
       const atual = await decisaoDoAluno(db, projectId, eu.email);

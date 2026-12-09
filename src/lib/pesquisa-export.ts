@@ -11,6 +11,7 @@ export interface ExportResposta {
   exclusoes: Record<string, Record<string, number>>;
   instrumentos: { chave: string; titulo: string; modulo: string; momentos: string[]; itens: { id: string; text: string; reverse?: boolean }[]; escala: number[]; rotulos: Record<string, string> | null; referencia: string | null; validada: boolean }[];
   turmas: { modulos: string[]; condicao: string }[];
+  vinheta?: { titulo: string; caso: string; pergunta: string; opcoes: { id: string; text: string }[]; pedido_de_justificativa: string; rubrica_versao: string; rubrica: { id: string; label: string; weight: number; descricao: string }[] };
   tabelas: Record<string, { colunas: string[]; linhas: unknown[][]; descricoes: Record<string, string> }>;
 }
 
@@ -64,6 +65,7 @@ ${instr.length ? instr.join("\n") : "- nenhum instrumento aplicado."}
 - Em doc, nota_ia é recalculada da resposta bruta da IA e dos critérios guardados; fica vazia quando os critérios não foram guardados.
 - Júri: juri_avaliacoes traz a nota vigente (nota) e, em nota_original_ia, a nota geral que a IA deu antes de qualquer edição do docente. A nota original só existe nas correções feitas depois de esse campo existir; nas anteriores fica vazia.
 - Júri, colegas: juri_pares.csv traz a avaliação entre colegas (preparação, atuação e colaboração, 0 a 5). Cada integrante avalia os OUTROS do próprio grupo, então mede contribuição individual dentro do grupo, não o desempenho do grupo. Comparar a média dos colegas com a nota do grupo é uma associação, não uma concordância entre avaliadores. A sessao_id liga com juri_avaliacoes.csv. A rubrica da IA do Júri (pesos e critérios) está em ia_registros pela versão da rubrica.
+- Vinheta ética (estudo do Júri): vinheta_respostas.csv traz uma linha por resposta, antes (pre) e depois (pos), com a nota da IA, a do segundo juiz e a do docente (só na subamostra cega). O caso, as opções e a rubrica estão em vinheta.json. A rubrica é do projeto e NÃO tem validação psicométrica: a validade da nota vem da concordância IA × docente (pares_ia_humano.csv) e IA × IA (pares_ia_ia.csv), módulo "vinheta". A IA e o docente não viram o momento (antes ou depois) nem a turma. As duas turmas respondem a MESMA vinheta, então parte da mudança pode ser lembrança do caso; a comparação entre turmas controla isso, mas só se houver turma de comparação.
 - Anamnese: o par IA × docente cobre só o registro escrito. nota_humana é a pontuação que o docente confirmou; nota_ia é a sugestão da IA e fica vazia nas respostas pontuadas à mão ou corrigidas antes de a saída ser registrada por resposta.
 - Paciente Virtual: o segundo juiz (pares_ia_ia) tem duas escalas separadas: vp (IDCG, 1 a 5) e vp_nota (nota final, 0 a 10).
 - Provas: provas_sessoes e provas_respostas trazem acerto, pontos e a confiança por item (1 pouca, 2 média, 3 muita). A confiança só existe nas provas em que o docente ligou a opção e só em questões objetivas.
@@ -144,6 +146,15 @@ if (all(c("pre", "pos") %in% names(largo))) {
     if (nrow(d) >= 5) { cat("\\n", i, ": n =", nrow(d), "\\n"); print(wilcox.test(d$pos, d$pre, paired = TRUE, exact = FALSE)) }
   }
 }
+` : ""}${tem("vinheta_respostas") ? `
+# 3b. Vinheta ética antes e depois (estudo do Júri), nota da IA com rubrica fixa
+vg <- ler("vinheta_respostas.csv") |> filter(!is.na(nota_ia))
+vl <- vg |> select(id_pesq, condicao_turma, momento, nota_ia) |> pivot_wider(names_from = momento, values_from = nota_ia) |> filter(!is.na(pre), !is.na(pos))
+cat("\\nVinheta: alunos com antes e depois =", nrow(vl), "\\n")
+print(vl |> group_by(condicao_turma) |> summarise(n = n(), pre = mean(pre), pos = mean(pos), mudanca = mean(pos - pre)))
+# Efeito da condição ajustado pelo antes (ANCOVA simples). Com poucas turmas, a turma é a unidade: trate como descritivo.
+if (n_distinct(vl$condicao_turma) > 1 && nrow(vl) >= 10) print(summary(lm(pos ~ pre + condicao_turma, data = vl)))
+# Validade da nota da IA: IA x docente na subamostra cega e IA x segundo juiz (ver pares_ia_humano.csv e pares_ia_ia.csv, modulo "vinheta").
 ` : ""}${tem("eventos") ? `
 # 4. Eventos: passos por aluno e módulo
 ev <- ler("eventos.csv")
@@ -162,6 +173,7 @@ export async function montarZip(r: ExportResposta): Promise<Blob> {
   zip.file("dicionario.csv", dicionarioCsv(r));
   zip.file("LEIA-ME.md", leiame(r));
   zip.file("analise.R", scriptR(r));
+  if (r.vinheta) zip.file("vinheta.json", JSON.stringify(r.vinheta, null, 2));
   zip.file("metadados.json", JSON.stringify({ projeto: r.projeto, gerado_em: r.gerado_em, incluiu_texto: r.incluiu_texto, alunos: r.alunos, exclusoes: r.exclusoes, instrumentos: r.instrumentos, turmas: r.turmas }, null, 2));
   return zip.generateAsync({ type: "blob" });
 }

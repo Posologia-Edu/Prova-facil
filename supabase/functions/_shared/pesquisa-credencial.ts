@@ -11,7 +11,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MODULOS_PESQUISA = ["vp", "anamnese", "soap", "recon", "doc", "juri"] as const;
 export type ModuloPesquisa = typeof MODULOS_PESQUISA[number];
 // A prova também pergunta o termo, mas não tem escalas pré e pós: por isso fica fora de MODULOS_PESQUISA (que vale para instrumentos).
-export const MODULOS_CREDENCIAL: readonly string[] = [...MODULOS_PESQUISA, "prova"];
+// A vinheta (estudo E6) também tem credencial própria: código da turma no projeto + e-mail. Não é módulo de instrumento.
+export const MODULOS_CREDENCIAL: readonly string[] = [...MODULOS_PESQUISA, "prova", "vinheta"];
 
 // Tipo de vínculo da sala com a turma, por módulo
 const VINCULO: Record<string, string> = {
@@ -26,7 +27,8 @@ const SALAS: Record<string, { sala: string; part: string; deleted: boolean }> = 
   doc: { sala: "documentation_rooms", part: "documentation_participants", deleted: true },
 };
 
-export interface AlunoPesquisa { classId: string; email: string; modulo: ModuloPesquisa | "prova"; salaId: string }
+// Na vinheta, salaId é o id do PROJETO (o código da turma identifica projeto e turma de uma vez).
+export interface AlunoPesquisa { classId: string; email: string; modulo: ModuloPesquisa | "prova" | "vinheta"; salaId: string }
 
 /** Turma de uma sala: a vinculada em que o e-mail consta na lista. */
 export async function turmaDaSala(db: Db, modulo: string, salaId: string, email: string): Promise<string | null> {
@@ -43,8 +45,20 @@ export async function turmaDaSala(db: Db, modulo: string, salaId: string, email:
 /** Confere PIN e e-mail do módulo e devolve a turma. Null se a credencial não vale. */
 export async function identificarAluno(db: Db, b: any): Promise<AlunoPesquisa | null> {
   const email = normEmail(b.email);
-  const modulo = String(b.modulo || "vp") as ModuloPesquisa | "prova";
+  const modulo = String(b.modulo || "vp") as ModuloPesquisa | "prova" | "vinheta";
   if (!email || !MODULOS_CREDENCIAL.includes(modulo)) return null;
+
+  // Vinheta: o código da turma (gerado pelo administrador) acha o projeto e a turma; o e-mail precisa estar na lista da turma.
+  if (modulo === "vinheta") {
+    const codigo = typeof b.pin === "string" ? b.pin.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9]{8}$/.test(codigo)) return null; // o código é gerado em maiúsculas; igualdade exata, sem curinga
+    const { data: vinc } = await db.from("research_project_classes").select("project_id, class_id").eq("vinheta_code", codigo).limit(1);
+    const v = vinc?.[0];
+    if (!v) return null;
+    const { data: turma } = await db.from("class_students").select("student_email").eq("class_id", v.class_id);
+    if (!(turma || []).some((s: any) => normEmail(s.student_email) === email)) return null;
+    return { classId: v.class_id, email, modulo, salaId: v.project_id };
+  }
 
   // Prova: a credencial é a sessão da prova do próprio aluno (id sigiloso) e o e-mail dela. A turma vem da prova.
   if (modulo === "prova") {

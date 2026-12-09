@@ -296,6 +296,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
         "Avaliações por critério, com o papel avaliado e quem avaliou (colega, IA ou docente).",
         "Nota vigente (0 a 10), nota por critério, e se a nota nasceu de IA e se o docente a editou.",
         "Avaliação entre colegas do mesmo grupo (preparação, atuação e colaboração, de 0 a 5), com código de quem avaliou e de quem foi avaliado.",
+        "Vinheta ética antes e depois: a decisão escolhida e a justificativa escrita, respondidas em página própria (código da turma e e-mail), também pela turma de comparação, e a nota dada por IA e por docente sem saber se a resposta é do antes ou do depois.",
         "Saída da IA com modelo, provedor, hash do prompt, critérios e pesos da rubrica usada.",
         "Eventos de uso e perfil opcional.",
       ],
@@ -316,6 +317,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
       limites: [
         "A nota original da IA passa a ser guardada em cada correção nova, e o pacote traz essa nota ao lado da vigente. Em correções feitas antes disso, se o docente editou, a nota original não existe.",
         "O segundo juiz só roda em sessões do próprio administrador do projeto.",
+        "A rubrica da vinheta ética é do projeto e não tem validação psicométrica: a confiança na nota vem da concordância entre IA e docente em uma subamostra. As duas etapas usam o mesmo caso, então parte da mudança pode ser lembrança; por isso o desenho depende da turma de comparação.",
         "A avaliação entre colegas mede a contribuição de cada integrante dentro do próprio grupo, não o desempenho do grupo. Compará-la com a nota do grupo mostra associação, não concordância entre avaliadores.",
         "A unidade é o grupo, e as análises devem tratar a dependência entre integrantes.",
         "Nenhum desses recursos foi usado com dados reais ainda.",
