@@ -283,7 +283,7 @@ Retorne via tool call sua avaliação estruturada.`;
       await logAiOutput({
         module: "juri_juiz2", functionName: "grade-mock-trial-jury", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
         meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia desempenhos de Júri Simulado clínico de forma rigorosa, justa e baseada em evidências.", input: prompt,
-        rubricVersion: "juri_advocacia", output: { ...raw, _nota: { prosecution: prosecution.score, defense: defense.score } },
+        rubricVersion: "juri_advocacia", rubric: AI_ADVOCACY_CRITERIA.map((c) => ({ id: c.id, texto: c.label, peso: c.weight })), output: { ...raw, _nota: { prosecution: prosecution.score, defense: defense.score } },
       });
       return new Response(JSON.stringify({ ok: true, juiz2: true, nota: { prosecution: prosecution.score, defense: defense.score }, provider, model }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
@@ -292,7 +292,7 @@ Retorne via tool call sua avaliação estruturada.`;
       module: "juri", functionName: "grade-mock-trial-jury", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
       meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia desempenhos de Júri Simulado clínico de forma rigorosa, justa e baseada em evidências.", input: prompt,
       // _nota guarda a nota geral que a IA deu (calculada aqui), para o pacote de pesquisa comparar com a nota final mesmo se o docente editar.
-      rubricVersion: "juri_advocacia", output: { ...raw, _nota: { prosecution: prosecution.score, defense: defense.score } },
+      rubricVersion: "juri_advocacia", rubric: AI_ADVOCACY_CRITERIA.map((c) => ({ id: c.id, texto: c.label, peso: c.weight })), output: { ...raw, _nota: { prosecution: prosecution.score, defense: defense.score } },
     });
 
     return new Response(

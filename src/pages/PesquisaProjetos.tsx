@@ -717,6 +717,36 @@ function ConcordanciaCard({ projectId }: { projectId: string }) {
     return [...m.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => ({ k, c: concordancia(v, /^vp ·/.test(k) ? 5 : 10) }));
   })();
 
+  // Júri: avaliadores entre si, por sessão e papel (IA original, juiz, professor) e a média dos colegas (contribuição individual, outro construto)
+  const juriPares = (() => {
+    const chaves = new Map<string, { ia?: number; juiz?: number; prof?: number; colegas?: number }>();
+    const pega = (k: string) => { if (!chaves.has(k)) chaves.set(k, {}); return chaves.get(k)!; };
+    for (const a of linhasComoObjetos(dados?.tabelas.juri_avaliacoes)) {
+      const e = pega(`${a.sessao_id}|${a.papel}`), t = String(a.tipo_avaliador);
+      if (t === "ai_jury" || t === "ai_jury_panel") {
+        const o = num(a.nota_original_ia), v = num(a.nota);
+        if (!Number.isNaN(o)) e.ia = o; else if (!Number.isNaN(v) && a.editada_pelo_docente !== true && a.editada_pelo_docente !== "true") e.ia = v;
+      } else if (t === "judge" && !Number.isNaN(num(a.nota))) e.juiz = num(a.nota);
+      else if (t === "teacher" && !Number.isNaN(num(a.nota))) e.prof = num(a.nota);
+    }
+    const soma = new Map<string, { s: number; n: number }>();
+    for (const p of linhasComoObjetos(dados?.tabelas.juri_pares)) {
+      const m = num(p.media_0_10); if (Number.isNaN(m)) continue;
+      const k = `${p.sessao_id}|${p.papel}`, s = soma.get(k) || { s: 0, n: 0 };
+      soma.set(k, { s: s.s + m, n: s.n + 1 });
+    }
+    for (const [k, s] of soma) pega(k).colegas = s.s / s.n;
+    const def: [string, "ia" | "juiz" | "prof" | "colegas", "ia" | "juiz" | "prof" | "colegas"][] = [
+      ["IA (nota original) × juiz", "ia", "juiz"], ["IA (nota original) × professor", "ia", "prof"], ["juiz × professor", "juiz", "prof"],
+      ["IA × média dos colegas (associação)", "ia", "colegas"], ["juiz × média dos colegas (associação)", "juiz", "colegas"], ["professor × média dos colegas (associação)", "prof", "colegas"],
+    ];
+    return def.map(([k, x, y]) => {
+      const v: ParNotas[] = [];
+      for (const e of chaves.values()) if (e[x] != null && e[y] != null) v.push({ a: e[x]!, b: e[y]! });
+      return { k, c: concordancia(v) };
+    }).filter((r) => r.c);
+  })();
+
   // Efeito da condição do experimento de correção (cego x assistido), com ICC e intervalo por bootstrap
   const porCondicao = (() => {
     const m = new Map<string, ParNotas[]>();
@@ -827,6 +857,16 @@ function ConcordanciaCard({ projectId }: { projectId: string }) {
                 <div className="overflow-x-auto rounded-md border"><Table>{cab}<TableBody>{grupos2.map((g) => linhaTab(g.k, g.c))}</TableBody></Table></div>
               )}
             </div>
+
+            {(dados.tabelas.juri_avaliacoes || dados.tabelas.juri_pares) && (
+              <div>
+                <p className="mb-1 text-sm font-medium">Júri: avaliadores entre si</p>
+                <p className="mb-1 text-xs text-muted-foreground">Uma linha de cada par por sessão e papel, em 0 a 10. A IA entra com a nota original (antes de qualquer edição do docente). Os colegas avaliam a contribuição de cada integrante dentro do próprio grupo (0 a 5, multiplicada por 2): comparar com a nota do grupo mostra associação, não concordância entre avaliadores. A unidade é o grupo; integrantes do mesmo grupo não são independentes.</p>
+                {juriPares.length === 0 ? <p className="text-sm text-muted-foreground">Ainda não há pares com duas avaliações no mesmo grupo e papel.</p> : (
+                  <div className="overflow-x-auto rounded-md border"><Table>{cab}<TableBody>{juriPares.map((g) => linhaTab(g.k, g.c))}</TableBody></Table></div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-3 rounded-md border border-dashed p-3">
               <p className="text-sm font-medium">Rodar o segundo juiz</p>

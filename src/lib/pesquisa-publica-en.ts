@@ -295,7 +295,8 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       coleta: [
         "Assessments by criterion, with the role assessed and who assessed (peer, AI or teacher).",
         "Current grade (0 to 10), grade per criterion, whether the grade came from AI and whether the teacher edited it.",
-        "AI output with model, provider, prompt hash and criteria.",
+        "Peer assessment among members of the same group (preparation, performance and collaboration, 0 to 5), with codes for who assessed and who was assessed.",
+        "AI output with model, provider, prompt hash, criteria and weights of the rubric used.",
         "Usage events and optional profile.",
       ],
       nunca: [
@@ -315,6 +316,7 @@ export const PESQUISA_EN: ConteudoPesquisa = {
       limites: [
         "The AI's original grade is now stored with every new grading, and the package carries it next to the current one. For gradings made before that, if the teacher edited, the original grade does not exist.",
         "The second judge only runs in sessions owned by the project administrator.",
+        "Peer assessment measures each member's contribution within their own group, not the group's performance. Comparing it with the group grade shows association, not agreement between assessors.",
         "The unit is the group, and analyses must handle the dependence between members.",
         "None of these features has been used with real data yet.",
       ],

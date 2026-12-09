@@ -209,7 +209,7 @@ Retorne via tool call a avaliação estruturada do júri técnico.`;
       await logAiOutput({
         module: "juri_painel_juiz2", functionName: "grade-mock-trial-jury-panel", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
         meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas.", input: prompt,
-        rubricVersion: "juri_tecnico", output: { ...raw, _nota: { jury: evaluation.score } },
+        rubricVersion: "juri_tecnico", rubric: AI_JURY_CRITERIA.map((c) => ({ id: c.id, texto: c.label, peso: c.weight })), output: { ...raw, _nota: { jury: evaluation.score } },
       });
       return new Response(JSON.stringify({ ok: true, juiz2: true, nota: { jury: evaluation.score }, provider, model }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
@@ -230,7 +230,7 @@ Retorne via tool call a avaliação estruturada do júri técnico.`;
       module: "juri_painel", functionName: "grade-mock-trial-jury-panel", refTable: "mock_trial_sessions", refId: String(session_id), actorUserId: uid,
       meta: { provider, model, fallbackReason }, systemPrompt: "Você avalia o desempenho do júri técnico de Júri Simulado de forma rigorosa, justa e fundamentada nas evidências apresentadas.", input: prompt,
       // _nota guarda a nota geral que a IA deu, para o pacote de pesquisa comparar com a nota final mesmo se o docente editar.
-      rubricVersion: "juri_tecnico", output: { ...raw, _nota: { jury: evaluation.score } },
+      rubricVersion: "juri_tecnico", rubric: AI_JURY_CRITERIA.map((c) => ({ id: c.id, texto: c.label, peso: c.weight })), output: { ...raw, _nota: { jury: evaluation.score } },
     });
 
     return new Response(JSON.stringify({ ok: true, evaluation, provider, model }), {

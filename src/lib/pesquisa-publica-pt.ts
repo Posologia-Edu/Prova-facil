@@ -295,7 +295,8 @@ export const PESQUISA_PT: ConteudoPesquisa = {
       coleta: [
         "Avaliações por critério, com o papel avaliado e quem avaliou (colega, IA ou docente).",
         "Nota vigente (0 a 10), nota por critério, e se a nota nasceu de IA e se o docente a editou.",
-        "Saída da IA com modelo, provedor, hash do prompt e critérios.",
+        "Avaliação entre colegas do mesmo grupo (preparação, atuação e colaboração, de 0 a 5), com código de quem avaliou e de quem foi avaliado.",
+        "Saída da IA com modelo, provedor, hash do prompt, critérios e pesos da rubrica usada.",
         "Eventos de uso e perfil opcional.",
       ],
       nunca: [
@@ -315,6 +316,7 @@ export const PESQUISA_PT: ConteudoPesquisa = {
       limites: [
         "A nota original da IA passa a ser guardada em cada correção nova, e o pacote traz essa nota ao lado da vigente. Em correções feitas antes disso, se o docente editou, a nota original não existe.",
         "O segundo juiz só roda em sessões do próprio administrador do projeto.",
+        "A avaliação entre colegas mede a contribuição de cada integrante dentro do próprio grupo, não o desempenho do grupo. Compará-la com a nota do grupo mostra associação, não concordância entre avaliadores.",
         "A unidade é o grupo, e as análises devem tratar a dependência entre integrantes.",
         "Nenhum desses recursos foi usado com dados reais ainda.",
       ],

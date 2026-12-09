@@ -410,6 +410,36 @@ serve(async (req) => {
         }
         tabelas.juri_avaliacoes = t;
         refsIa.push({ modulo: "juri", ids: [...sessoesJuri] });
+
+        // Avaliação entre colegas: cada integrante avalia os demais do PRÓPRIO grupo (contribuição individual, 0 a 5 em três critérios).
+        // Entra só se todos do grupo aceitaram; autoavaliação já é barrada na gravação. Liga ao resto pelo id da sessão do caso.
+        const casos = await emBlocos(db, "mock_trial_cases", "mock_trial_id", salas.map((s) => s.id), "id");
+        // deno-lint-ignore no-explicit-any
+        const sessoesDosCasos = await emBlocos(db, "mock_trial_sessions", "case_id", casos.map((c: any) => c.id), "id, case_id");
+        const sessaoDoCaso = new Map<string, string>();
+        // deno-lint-ignore no-explicit-any
+        for (const s of sessoesDosCasos) if (!sessaoDoCaso.has(s.case_id)) sessaoDoCaso.set(s.case_id, s.id);
+        const colsPares: Record<string, string> = {
+          avaliacao_id: "Id", sessao_id: "Sessão do júri (liga com juri_avaliacoes)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel do grupo (acusação, defesa, júri)",
+          avaliador_pesq: "Código de quem avaliou", avaliado_pesq: "Código de quem foi avaliado (colega do mesmo grupo)",
+          preparacao: "Preparação (0 a 5)", atuacao: "Atuação (0 a 5)", colaboracao: "Colaboração (0 a 5)", media_0_10: "Média dos três critérios, em 0 a 10",
+        };
+        if (incluirTexto) colsPares.comentario = "Comentário (texto limpo)";
+        const tPares = novaTabela(colsPares);
+        // deno-lint-ignore no-explicit-any
+        const pareadas = await emBlocos(db, "mock_trial_peer_evaluations", "group_id", grupos.map((g: any) => g.id));
+        for (const p of pareadas) {
+          const membros = porGrupo.get(p.group_id) || [];
+          if (!incluiAtividade("juri_pares", p.created_at, membros)) continue;
+          const m = (Number(p.preparacao_score) + Number(p.atuacao_score) + Number(p.colaboracao_score)) / 3;
+          addLinha(tPares, {
+            avaliacao_id: p.id, sessao_id: sessaoDoCaso.get(p.case_id) ?? "", grupo_pesq: (await Promise.all(membros.map(pseudo))).join("|"), papel: p.role,
+            avaliador_pesq: await pseudo(p.evaluator_email), avaliado_pesq: await pseudo(p.evaluatee_email),
+            preparacao: p.preparacao_score, atuacao: p.atuacao_score, colaboracao: p.colaboracao_score, media_0_10: Math.round(m * 2 * 100) / 100,
+            comentario: incluirTexto ? texto(p.comentario) : undefined,
+          });
+        }
+        tabelas.juri_pares = tPares;
       }
     }
 
