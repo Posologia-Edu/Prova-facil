@@ -33,29 +33,47 @@ const EXPERIMENTO_MODULOS: Record<string, { kind: "correcao" | "feedback"; arms:
 };
 const hexAleatorio = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (x) => x.toString(16).padStart(2, "0")).join("");
 
-const MODELO_TERMO = `TERMO DE CONSENTIMENTO LIVRE E ESCLARECIDO
+const MODELO_TERMO = `TERMO DE CONSENTIMENTO LIVRE E ESCLARECIDO – TCLE
+(Para maiores de 18 anos)
 
-Projeto: [TÍTULO DO PROJETO]
-Pesquisador responsável: [NOME, INSTITUIÇÃO, CONTATO]
-Parecer do Comitê de Ética em Pesquisa: [NÚMERO DO PARECER]
+Esclarecimentos
 
-1. Convite. Você está sendo convidado(a) a participar de uma pesquisa que usa os registros das atividades feitas neste sistema ([MÓDULOS]) para estudar [OBJETIVO EM UMA FRASE].
+Este é um convite para você participar da pesquisa: [TÍTULO DA PESQUISA], que tem como pesquisador responsável [NOME DO PESQUISADOR RESPONSÁVEL].
 
-2. O que será usado. Suas respostas, mensagens e produções nas atividades, as notas e os comentários dados pela inteligência artificial e pelo professor, e o horário das ações. Não será usado nada que você não tenha feito dentro das atividades.
+Esta pesquisa pretende [OBJETIVO EM UMA FRASE].
 
-3. Como seus dados são protegidos. Seu nome e e-mail não aparecem nos dados da pesquisa: eles são trocados por um código. Para a correção por inteligência artificial, os textos são enviados a serviços externos (Anthropic e Google) sem seu nome nem e-mail. Resultados serão publicados de forma agregada, sem identificar ninguém.
+O motivo que nos leva a fazer este estudo é [JUSTIFICATIVA EM UM PARÁGRAFO CURTO]. Não há método alternativo que dispense o uso dos registros das atividades para responder a essa pergunta.
 
-4. Participação voluntária. Participar não muda sua nota, sua frequência nem sua relação com o professor. Você faz as atividades do mesmo jeito se recusar. Em atividades de grupo, se qualquer integrante recusar, os dados daquela atividade do grupo não entram na pesquisa.
+Caso decida participar, você continuará fazendo as atividades da disciplina neste sistema ([MÓDULOS]) do mesmo jeito que faria se recusasse. Nenhuma tarefa extra é exigida, nenhum questionário é aplicado por causa da pesquisa (exceto [QUESTIONÁRIO DE PERCEPÇÃO, SE HOUVER: quantos, finalidade e tempo]) e não há gravação de voz, imagem nem coleta de material biológico. Serão usados apenas os registros do que você mesmo fez dentro das atividades: suas respostas, mensagens e produções, as notas e os comentários dados pela inteligência artificial e pelo professor, e o horário das ações. Para comparar formas de corrigir e dar retorno, o sistema sorteia, para a turma inteira, como cada atividade será corrigida: o professor corrige às cegas (sem ver a sugestão da inteligência artificial) ou vendo a sugestão; e, no retorno escrito, qual inteligência artificial (Claude ou Gemini) redige o comentário. O sorteio vale para todos os alunos da turma, tenham aceitado ou não, e é feito antes de o professor saber quem aceitou, para que ele não saiba quem participa. Todas as formas sorteadas seguem os critérios da disciplina. Quem recusa recebe a correção sorteada como os demais, mas os seus dados não entram na pesquisa. Em atividades de grupo, se qualquer integrante recusar, os dados daquela atividade do grupo não entram. Alguns textos seus poderão ser lidos por outros avaliadores da pesquisa (professores que corrigem ou avaliam os textos), sem nome, sem e-mail e sem a nota do sistema. Para a correção por inteligência artificial, os textos são enviados a serviços externos (Anthropic e Google) sem seu nome nem e-mail. A participação é feita pelo próprio sistema, em ambiente reservado, e o pesquisador garante a privacidade dos seus registros.
 
-5. Retirada do consentimento. Você pode mudar de ideia a qualquer momento, pela tela de participação do sistema. Seus dados deixam de ser usados nas análises a partir daí. Resultados já publicados de forma agregada não podem ser desfeitos.
+Durante a realização da pesquisa poderão ocorrer eventuais desconfortos e possíveis riscos: [DESCREVER: por exemplo, quebra de sigilo, constrangimento por ter um texto lido por outro avaliador, cansaço, mal-estar por receber uma correção diferente da de um colega]. Segundo as Resoluções 466/2012 e 510/2016, em todo projeto de pesquisa existem riscos. Esses riscos poderão ser minimizados porque seu nome e e-mail são trocados por um código nos dados da pesquisa, os avaliadores não veem sua identidade, as formas de correção seguem os mesmos critérios da disciplina e participar ou não participar não muda sua nota, sua frequência nem sua relação com o professor.
 
-6. Riscos e benefícios. O risco principal é a quebra de sigilo, reduzido pelo uso do código no lugar do nome. Não há pagamento. O benefício é melhorar a forma como o sistema avalia e ensina.
+Como benefícios da pesquisa você [BENEFÍCIO DIRETO, SE HOUVER; caso contrário: não terá benefício direto, mas ajudará a melhorar a forma como o sistema avalia e ensina].
 
-7. Guarda dos dados. Os dados ficam armazenados por [PRAZO] e depois são apagados ou anonimizados.
+Em caso de complicações ou danos à saúde que você possa ter relacionado com a pesquisa, compete ao pesquisador responsável garantir o direito à assistência integral e gratuita, que será prestada [DIZER COMO A ASSISTÊNCIA SERÁ PRESTADA].
 
-8. Dúvidas. Procure o pesquisador responsável no contato acima ou o Comitê de Ética em Pesquisa [CONTATO DO CEP].
+Durante todo o período da pesquisa você poderá tirar suas dúvidas ligando para [NOME, ENDEREÇO, E-MAIL E TELEFONE DO PESQUISADOR RESPONSÁVEL].
 
-Ao escolher "Aceito", você declara que leu e concorda em participar.`;
+Você tem o direito de se recusar a participar ou retirar seu consentimento, em qualquer fase da pesquisa, sem nenhum prejuízo para você. Você pode mudar de ideia a qualquer momento, pela tela de participação do sistema; seus dados deixam de ser usados nas análises a partir daí. Resultados já publicados de forma agregada não podem ser desfeitos.
+
+Os dados que você irá nos fornecer serão confidenciais e serão divulgados apenas em congressos ou publicações científicas, sempre de forma anônima, não havendo divulgação de nenhum dado que possa lhe identificar. Esses dados serão guardados pelo pesquisador responsável por essa pesquisa em local seguro e por um período de 5 anos.
+
+Sua participação não terá gastos. Se houver algum gasto decorrente dela, será assumido pelo pesquisador e ressarcido a você.
+
+Se você sofrer qualquer dano decorrente desta pesquisa, sendo ele imediato ou tardio, previsto ou não, você será indenizado.
+
+Qualquer dúvida sobre a ética dessa pesquisa você deverá ligar para o Comitê de Ética em Pesquisa – instituição que avalia a ética das pesquisas antes que elas comecem e fornece proteção aos participantes das mesmas – da Maternidade Escola Januário Cicco, no telefone (84) 3342-5832, e-mail cep.mejc@ebserh.gov.br. Você ainda pode ir pessoalmente à sede do CEP, de segunda a sexta, das 08h00 às 11h00 e das 13h00 às 16h00, na Maternidade Escola Januário Cicco, endereço Av. Nilo Peçanha, nº 270, Anexo 02, 1º andar, Sala 069, Prédio da Gerência de Ensino e Pesquisa, Petrópolis – CEP 59.012-300 – Natal/RN.
+
+Consentimento Livre e Esclarecido
+
+Após ter sido esclarecido sobre os objetivos, importância e o modo como os dados serão coletados nessa pesquisa, além de conhecer os riscos, desconfortos e benefícios que ela trará para mim e ter ficado ciente de todos os meus direitos, concordo em participar da pesquisa [TÍTULO DA PESQUISA], e autorizo a divulgação das informações por mim fornecidas em congressos e/ou publicações científicas desde que nenhum dado possa me identificar. Ao escolher "Aceito", registro eletronicamente este consentimento.
+
+Declaração do pesquisador responsável
+
+Como pesquisador responsável pelo estudo [TÍTULO DA PESQUISA], declaro que assumo a inteira responsabilidade de cumprir fielmente os procedimentos metodologicamente e direitos que foram esclarecidos e assegurados ao participante desse estudo, assim como manter sigilo e confidencialidade sobre a identidade do mesmo. Declaro ainda estar ciente que na inobservância do compromisso ora assumido estarei infringindo as normas e diretrizes propostas pela Resolução [466/12 OU 510/16] do Conselho Nacional de Saúde – CNS, que regulamenta as pesquisas envolvendo o ser humano.
+
+[NOME E CPF DO PESQUISADOR RESPONSÁVEL (mesmo nome inserido na Plataforma Brasil)]
+Parecer do CEP: [NÚMERO DO PARECER]`;
 
 // deno-lint-ignore no-explicit-any
 type Db = any;
