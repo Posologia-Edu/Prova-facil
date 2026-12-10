@@ -33,7 +33,7 @@ const MODELO = {
 export function VinhetaCard({ projectId, rascunho, encerrado }: { projectId: string; rascunho: boolean; encerrado: boolean }) {
   const [d, setD] = useState<any | null>(null);
   const [form, setForm] = useState<any>(MODELO);
-  const [editando, setEditando] = useState(false);
+  const [editando, setEditando] = useState<"A" | "B" | null>(null);
   const [ocupado, setOcupado] = useState(false);
   const [provedor2, setProvedor2] = useState<"anthropic" | "google">("google");
   const [fila, setFila] = useState<any | null>(null);
@@ -43,7 +43,6 @@ export function VinhetaCard({ projectId, rascunho, encerrado }: { projectId: str
     try {
       const r = await chamarVinheta({ action: "obter", project_id: projectId });
       setD(r);
-      if (r.vinheta) setForm({ title: r.vinheta.title, scenario: r.vinheta.scenario, question: r.vinheta.question, options: r.vinheta.options.map((o: any) => o.text), justification_prompt: r.vinheta.justification_prompt });
     } catch (e: any) { toast.error(e.message); }
   }, [projectId]);
   useEffect(() => { carregar(); }, [carregar]);
@@ -55,7 +54,24 @@ export function VinhetaCard({ projectId, rascunho, encerrado }: { projectId: str
     finally { setOcupado(false); }
   };
 
-  const salvar = async () => { const r = await agir({ action: "salvar", ...form }, "Vinheta salva."); if (r) setEditando(false); };
+  const editar = (slot: "A" | "B") => {
+    const v = (d?.vinhetas || []).find((x: any) => x.slot === slot);
+    setForm(v ? { title: v.title, scenario: v.scenario, question: v.question, options: v.options.map((o: any) => o.text), justification_prompt: v.justification_prompt } : MODELO);
+    setEditando(slot);
+  };
+  const salvar = async () => { const r = await agir({ action: "salvar", slot: editando, ...form }, `Vinheta ${editando} salva.`); if (r) setEditando(null); };
+  // Prazo em horário local do navegador; vazio remove o prazo.
+  const paraLocal = (iso: string | null) => { if (!iso) return ""; const t = new Date(iso); const p = (n: number) => String(n).padStart(2, "0"); return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}T${p(t.getHours())}:${p(t.getMinutes())}`; };
+  const gravarPrazo = (classId: string, campo: "pre_prazo" | "pos_prazo", valor: string) =>
+    agir({ action: "turma_config", class_id: classId, [campo]: valor ? new Date(valor).toISOString() : null }, "Prazo salvo.");
+  const lembrar = async (classId: string, moment: "pre" | "pos") => {
+    const sim = await agir({ action: "lembrete", class_id: classId, moment, simular: true });
+    if (!sim) return;
+    if (sim.enviaria === 0) { toast.info("Ninguém para avisar: todos já responderam, recusaram ou receberam aviso nas últimas 20 horas."); return; }
+    if (!window.confirm(`Enviar o lembrete a ${sim.enviaria} aluno(s) que ainda não responderam esta etapa?`)) return;
+    const r = await agir({ action: "lembrete", class_id: classId, moment, site_url: window.location.origin });
+    if (r) toast[r.erros?.length ? "error" : "success"](`${r.enviados} e-mail(s) enviado(s)${r.erros?.length ? `, ${r.erros.length} com erro: ${r.erros[0]}` : ""}.`);
+  };
   const pontuar = async (modo: "ia" | "ia2") => {
     const r = await agir({ action: "pontuar", modo, provedor: provedor2, limite: 20 });
     if (r) toast[r.erros?.length ? "error" : "success"](`${r.feitos} corrigidas${r.erros?.length ? `, ${r.erros.length} com erro: ${r.erros[0]}` : ""}. Restam ${r.restantes}.`);
@@ -76,40 +92,44 @@ export function VinhetaCard({ projectId, rascunho, encerrado }: { projectId: str
       <CardHeader><CardTitle className="text-base">Vinheta ética antes e depois (estudo do Júri)</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <p className="text-xs text-muted-foreground">
-          Um caso curto com uma decisão e uma justificativa escrita, respondido antes e depois do Júri, também pela turma de comparação. Cada turma recebe um código; o aluno entra em <span className="font-mono">{link}</span> com o código e o e-mail. A IA e o docente pontuam sem saber se a resposta é do antes ou do depois nem de qual turma. A rubrica é do projeto e não tem validação psicométrica: a validade vem da concordância IA × docente.
+          Duas vinhetas equivalentes (A e B), respondidas em casa antes e depois do Júri, cada aluno em ordem cruzada (metade responde A antes e B depois, a outra metade o inverso; a ordem sai de um hash do e-mail). Não há turma de comparação: o estudo é um antes e depois no mesmo grupo e não prova que o Júri causou a mudança. Cada turma recebe um código; o aluno entra em <span className="font-mono">{link}</span> com o código e o e-mail. A IA e o docente pontuam sem saber o momento. A rubrica é do projeto e não tem validação psicométrica: a validade vem da concordância IA × docente. Use temas diferentes dos casos do Júri e opções todas defensáveis.
         </p>
 
         {!d ? <Loader2 className="h-4 w-4 animate-spin" /> : (
           <>
-            {!d.vinheta && !editando && !encerrado && <Button variant="outline" size="sm" onClick={() => setEditando(true)}>Escrever a vinheta</Button>}
-            {d.vinheta && !editando && (
-              <div className="space-y-1 rounded-md border p-3 text-sm">
-                <p className="font-medium">{d.vinheta.title}</p>
-                <p className="whitespace-pre-wrap text-muted-foreground">{d.vinheta.scenario}</p>
-                <p className="pt-1 font-medium">{d.vinheta.question}</p>
-                <ul className="list-disc pl-5 text-muted-foreground">{d.vinheta.options.map((o: any) => <li key={o.id}>{o.text}</li>)}</ul>
-                {respostas === 0 && !encerrado && <Button variant="ghost" size="sm" onClick={() => setEditando(true)}>Editar</Button>}
-                {respostas > 0 && <p className="text-xs text-muted-foreground">Já tem respostas: não pode mais ser alterada.</p>}
-              </div>
-            )}
-            {editando && (
-              <div className="space-y-3 rounded-md border p-3">
-                <div className="space-y-1.5"><Label htmlFor="vg-t">Título</Label><Input id="vg-t" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
-                <div className="space-y-1.5"><Label htmlFor="vg-c">Caso (um parágrafo ou dois, com os fatos e o conflito de valores)</Label><Textarea id="vg-c" rows={8} value={form.scenario} onChange={(e) => setForm({ ...form, scenario: e.target.value })} /></div>
-                <div className="space-y-1.5"><Label htmlFor="vg-q">Pergunta</Label><Input id="vg-q" value={form.question} onChange={(e) => setForm({ ...form, question: e.target.value })} /></div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="vg-o">Opções de decisão, uma por linha (2 a 6, defensáveis, sem uma "certa")</Label>
-                  <Textarea id="vg-o" rows={4} value={form.options.join("\n")} onChange={(e) => setForm({ ...form, options: e.target.value.split("\n") })} />
+            {(["A", "B"] as const).map((slot) => {
+              const v = (d.vinhetas || []).find((x: any) => x.slot === slot);
+              if (editando === slot) return (
+                <div key={slot} className="space-y-3 rounded-md border p-3">
+                  <p className="text-sm font-medium">Vinheta {slot}</p>
+                  <div className="space-y-1.5"><Label htmlFor="vg-t">Título</Label><Input id="vg-t" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="vg-c">Caso (um parágrafo ou dois, com os fatos e o conflito de valores)</Label><Textarea id="vg-c" rows={8} value={form.scenario} onChange={(e) => setForm({ ...form, scenario: e.target.value })} /></div>
+                  <div className="space-y-1.5"><Label htmlFor="vg-q">Pergunta</Label><Input id="vg-q" value={form.question} onChange={(e) => setForm({ ...form, question: e.target.value })} /></div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="vg-o">Opções de decisão, uma por linha (2 a 6, todas defensáveis, sem uma "certa")</Label>
+                    <Textarea id="vg-o" rows={4} value={form.options.join("\n")} onChange={(e) => setForm({ ...form, options: e.target.value.split("\n") })} />
+                  </div>
+                  <div className="space-y-1.5"><Label htmlFor="vg-j">Pedido de justificativa</Label><Textarea id="vg-j" rows={3} value={form.justification_prompt} onChange={(e) => setForm({ ...form, justification_prompt: e.target.value })} /></div>
+                  <div className="flex gap-2">
+                    <Button size="sm" disabled={ocupado} onClick={salvar}>Salvar</Button>
+                    <Button size="sm" variant="outline" onClick={() => { setEditando(null); carregar(); }}>Cancelar</Button>
+                  </div>
                 </div>
-                <div className="space-y-1.5"><Label htmlFor="vg-j">Pedido de justificativa</Label><Textarea id="vg-j" rows={3} value={form.justification_prompt} onChange={(e) => setForm({ ...form, justification_prompt: e.target.value })} /></div>
-                <div className="flex gap-2">
-                  <Button size="sm" disabled={ocupado} onClick={salvar}>Salvar</Button>
-                  <Button size="sm" variant="outline" onClick={() => { setEditando(false); carregar(); }}>Cancelar</Button>
+              );
+              if (!v) return !encerrado ? <Button key={slot} variant="outline" size="sm" onClick={() => editar(slot)}>Escrever a vinheta {slot}</Button> : null;
+              return (
+                <div key={slot} className="space-y-1 rounded-md border p-3 text-sm">
+                  <p className="font-medium">Vinheta {slot}: {v.title}</p>
+                  <p className="whitespace-pre-wrap text-muted-foreground">{v.scenario}</p>
+                  <p className="pt-1 font-medium">{v.question}</p>
+                  <ul className="list-disc pl-5 text-muted-foreground">{v.options.map((o: any) => <li key={o.id}>{o.text}</li>)}</ul>
+                  {respostas === 0 && !encerrado && <Button variant="ghost" size="sm" onClick={() => editar(slot)}>Editar</Button>}
+                  {respostas > 0 && <p className="text-xs text-muted-foreground">Já há respostas no projeto: não pode mais ser alterada.</p>}
                 </div>
-              </div>
-            )}
+              );
+            })}
 
-            {d.vinheta && (d.turmas || []).length > 0 && (
+            {(d.vinhetas || []).length > 0 && (d.turmas || []).length > 0 && (
               <div className="space-y-2">
                 <p className="text-sm font-medium">Turmas</p>
                 {(d.turmas as any[]).map((t) => (
@@ -120,21 +140,35 @@ export function VinhetaCard({ projectId, rascunho, encerrado }: { projectId: str
                         Antes: {t.pre} respostas{t.media_ia_pre != null ? ` (média IA ${t.media_ia_pre})` : ""} · Depois: {t.pos}{t.media_ia_pos != null ? ` (média IA ${t.media_ia_pos})` : ""}
                       </p>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
                       {t.codigo ? <span className="rounded bg-muted px-2 py-1 font-mono text-sm">{t.codigo}</span> : (
                         <Button size="sm" variant="outline" disabled={ocupado || !rascunho} onClick={() => agir({ action: "turma_config", class_id: t.class_id, gerar_codigo: true }, "Código gerado.")}>Gerar código</Button>
                       )}
                       {t.codigo && (
-                        <label className="flex items-center gap-1.5 text-xs"><Switch checked={t.pos_aberta} disabled={ocupado || encerrado} onCheckedChange={(c) => agir({ action: "turma_config", class_id: t.class_id, pos_aberta: c })} />Liberar o "depois"</label>
+                        <label className="flex items-center gap-1.5 text-xs"><Switch checked={t.pos_aberta} disabled={ocupado || encerrado || d.vinhetas.length < 2} onCheckedChange={(c) => agir({ action: "turma_config", class_id: t.class_id, pos_aberta: c })} />Liberar o "depois"</label>
                       )}
                     </div>
+                    {t.codigo && (
+                      <div className="grid w-full gap-2 sm:grid-cols-2">
+                        {([["pre", "Antes", t.pre_prazo, t.lembretes_pre], ["pos", "Depois", t.pos_prazo, t.lembretes_pos]] as const).map(([m, rotulo, prazo, nLemb]) => (
+                          <div key={m} className="space-y-1 rounded border p-2">
+                            <Label htmlFor={`pz-${t.class_id}-${m}`} className="text-xs">Prazo do "{rotulo}" (vazio = sem prazo)</Label>
+                            <Input id={`pz-${t.class_id}-${m}`} type="datetime-local" defaultValue={paraLocal(prazo)} disabled={ocupado || encerrado} onBlur={(e) => { if (e.target.value !== paraLocal(prazo)) gravarPrazo(t.class_id, m === "pre" ? "pre_prazo" : "pos_prazo", e.target.value); }} />
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs text-muted-foreground">{nLemb} aluno(s) já avisado(s)</span>
+                              <Button size="sm" variant="outline" disabled={ocupado || encerrado || !prazo || (m === "pos" && !t.pos_aberta)} onClick={() => lembrar(t.class_id, m)}>Enviar lembrete</Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
                 {!rascunho && <p className="text-xs text-muted-foreground">O código só pode ser gerado com o projeto em rascunho, antes de publicar o termo, para o termo descrever a vinheta.</p>}
               </div>
             )}
 
-            {d.vinheta && respostas > 0 && (
+            {(d.vinhetas || []).length > 0 && respostas > 0 && (
               <div className="space-y-3 rounded-md border border-dashed p-3">
                 <p className="text-sm font-medium">Pontuação</p>
                 <p className="text-xs text-muted-foreground">
@@ -158,12 +192,12 @@ export function VinhetaCard({ projectId, rascunho, encerrado }: { projectId: str
             {fila && (
               <div className="space-y-3 rounded-md border p-3">
                 <p className="text-sm font-medium">Fila cega do docente ({fila.fila.length} nesta rodada)</p>
-                <p className="whitespace-pre-wrap rounded bg-muted/30 p-2 text-xs"><b>Caso:</b> {fila.vinheta.scenario}{"\n\n"}<b>Pergunta:</b> {fila.vinheta.question}</p>
                 {fila.fila.length === 0 && <p className="text-sm text-muted-foreground">Nada pendente na subamostra.</p>}
                 {fila.fila.map((it: any) => {
                   const completo = fila.rubrica.every((c: any) => notas[`${it.id}:${c.id}`] !== undefined && notas[`${it.id}:${c.id}`] !== "");
                   return (
                     <div key={it.id} className="space-y-2 rounded-md border p-3">
+                      {it.caso && <p className="whitespace-pre-wrap rounded bg-muted/30 p-2 text-xs"><b>Caso:</b> {it.caso.scenario}{"\n\n"}<b>Pergunta:</b> {it.caso.question}</p>}
                       <p className="text-sm"><b>Decisão:</b> {it.decisao}</p>
                       <p className="whitespace-pre-wrap text-sm">{it.justificativa}</p>
                       <div className="grid gap-2 sm:grid-cols-5">

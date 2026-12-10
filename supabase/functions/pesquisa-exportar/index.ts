@@ -7,7 +7,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, getUserId, unauthorized, forbidden } from "../_shared/auth-guard.ts";
 import { chaveConfigurada, pseudonimo } from "../_shared/pseudonimo.ts";
 import { termoVigente } from "../_shared/research-project.ts";
-import { RUBRICA_VINHETA, RUBRICA_VINHETA_VERSAO } from "../_shared/pesquisa-vinheta.ts";
+import { RUBRICA_VINHETA, RUBRICA_VINHETA_VERSAO, ordemDoAluno } from "../_shared/pesquisa-vinheta.ts";
 import { unidadesDaSessao } from "../_shared/pesquisa-argumentos.ts";
 import { addLinha, chunk, contar, criarLimpador, novaTabela, type Exclusoes, type Tabela } from "../_shared/pesquisa-pseudo-export.ts";
 
@@ -731,8 +731,10 @@ serve(async (req) => {
 
     // ---- Vinheta ética pré/pós (estudo E6) --------------------------------------------------------------------------------
     {
-      const { data: vg } = await db.from("research_vignettes").select("*").eq("project_id", projectId).maybeSingle();
-      if (vg) {
+      const { data: vgsRaw } = await db.from("research_vignettes").select("*").eq("project_id", projectId).order("slot");
+      const vgs: any[] = vgsRaw || [];
+      const slotDe = new Map<string, string>(vgs.map((x) => [x.id, x.slot]));
+      if (vgs.length) {
         const { data: vresps } = await db.from("research_vignette_responses").select("*").eq("project_id", projectId).order("submitted_at").limit(20000);
         const { data: vnotas } = await db.from("research_vignette_scores").select("*").eq("project_id", projectId);
         // deno-lint-ignore no-explicit-any
@@ -741,7 +743,8 @@ serve(async (req) => {
         // deno-lint-ignore no-explicit-any
         for (const r of roster as any[]) turmaDoAluno.set(norm(r.student_email), r.class_id);
         const colsV: Record<string, string> = {
-          resposta_id: "Id da resposta", id_pesq: "Código do aluno", condicao_turma: "Condição do estudo da turma (ex.: com Júri, sem Júri)", momento: "pre (antes) ou pos (depois)",
+          resposta_id: "Id da resposta", id_pesq: "Código do aluno", condicao_turma: "Condição do estudo da turma", momento: "pre (antes) ou pos (depois)",
+          vinheta: "Vinheta respondida (A ou B); os textos estão em vinheta.json", ordem: "Ordem cruzada do aluno: AB (A antes, B depois) ou BA",
           decisao: "Opção escolhida (a, b, c...); o texto das opções está em vinheta.json", enviada_em: "Horário",
           nota_ia: "Nota da IA (0 a 10, rubrica fixa, IA cega ao momento e à turma)", nota_ia2: "Nota do segundo juiz (outro provedor, 0 a 10)",
           nota_docente: "Nota do docente (0 a 10), só na subamostra cega", criterios_ia: "Nota da IA por critério (JSON)", provedor_ia: "Provedor da primeira correção", modelo_ia: "Modelo da primeira correção",
@@ -756,10 +759,11 @@ serve(async (req) => {
           if (!incluiAtividade("vinheta", r.submitted_at, [email])) continue;
           const ia = nota(r.id, "ia"), ia2 = nota(r.id, "ia2"), doc = nota(r.id, "docente");
           const id = await pseudo(email);
+          const ord = await ordemDoAluno(projectId, email);
           idsV.push(r.id);
           if (ia) vnotasIa2.set(r.id, Number(ia.score));
           addLinha(tV, {
-            resposta_id: r.id, id_pesq: id, condicao_turma: classes.get(turmaDoAluno.get(email) || "")?.cond, momento: r.moment, decisao: r.decision, enviada_em: r.submitted_at,
+            resposta_id: r.id, id_pesq: id, condicao_turma: classes.get(turmaDoAluno.get(email) || "")?.cond, momento: r.moment, vinheta: slotDe.get(r.vignette_id), ordem: `${ord.pre}${ord.pos}`, decisao: r.decision, enviada_em: r.submitted_at,
             nota_ia: ia?.score, nota_ia2: ia2?.score, nota_docente: doc?.score, criterios_ia: ia?.criteria, provedor_ia: ia?.provider, modelo_ia: ia?.model,
             na_subamostra_docente: parseInt(String(r.id).replace(/-/g, "").slice(-6), 16) % 100 < 25, justificativa: incluirTexto ? texto(r.justification) : undefined,
           });
@@ -768,7 +772,7 @@ serve(async (req) => {
         tabelas.vinheta_respostas = tV;
         refsIa.push({ modulo: "vinheta", ids: idsV });
         // O texto do caso e das opções não é dado de aluno: vai no pacote junto da rubrica para o método ser reproduzível.
-        extrasPacote.vinheta = { titulo: vg.title, caso: vg.scenario, pergunta: vg.question, opcoes: vg.options, pedido_de_justificativa: vg.justification_prompt, rubrica_versao: RUBRICA_VINHETA_VERSAO, rubrica: RUBRICA_VINHETA };
+        extrasPacote.vinheta = { vinhetas: vgs.map((vg) => ({ vinheta: vg.slot, titulo: vg.title, caso: vg.scenario, pergunta: vg.question, opcoes: vg.options, pedido_de_justificativa: vg.justification_prompt })), rubrica_versao: RUBRICA_VINHETA_VERSAO, rubrica: RUBRICA_VINHETA };
       }
     }
 

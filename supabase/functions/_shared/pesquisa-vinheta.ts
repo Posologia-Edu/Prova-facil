@@ -13,6 +13,19 @@ export const RUBRICA_VINHETA: CriterioVinheta[] = [
   { id: "coerencia_decisao", label: "Coerência da decisão", weight: 15, descricao: "A decisão escolhida é clara e a justificativa realmente a sustenta." },
 ];
 
+export type SlotVinheta = "A" | "B";
+export const SLOTS: SlotVinheta[] = ["A", "B"];
+
+/**
+ * Ordem cruzada das duas vinhetas: metade dos alunos responde A no antes e B no depois, a outra metade o inverso.
+ * Sai de um hash do projeto e do e-mail, então é estável, reproduzível na exportação e o docente não escolhe quem recebe o quê.
+ */
+export async function ordemDoAluno(projectId: string, email: string): Promise<{ pre: SlotVinheta; pos: SlotVinheta }> {
+  const dados = new TextEncoder().encode(`vinheta|${projectId}|${email.trim().toLowerCase()}`);
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", dados));
+  return h[0] % 2 === 0 ? { pre: "A", pos: "B" } : { pre: "B", pos: "A" };
+}
+
 export const FAIXAS = "0 a 2 ausente ou incorreto; 3 a 5 parcial; 6 a 8 adequado; 9 a 10 excelente";
 
 /** Nota geral (0 a 10) a partir da nota 0 a 10 de cada critério. Null se faltar algum. */

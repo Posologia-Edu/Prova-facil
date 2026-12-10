@@ -12,9 +12,11 @@ import { ProjetoConsentDialog } from "@/components/vp-room/PesquisaConsent";
 import { pesquisaAlunoCred, type ProjetoConsent } from "@/lib/pesquisa-aluno";
 
 interface VinhetaDevida {
-  vignette_id: string;
+  vignette_id: string | null;
   moment: "pre" | "pos" | null;
   feitas: string[];
+  prazo?: string | null;
+  prazo_vencido?: "pre" | "pos" | null;
   title?: string; scenario?: string; question?: string; options?: { id: string; text: string }[]; justification_prompt?: string;
 }
 type ProjetoVinheta = ProjetoConsent & { vinheta: VinhetaDevida | null };
@@ -80,7 +82,13 @@ export default function PesquisaVinheta() {
           {alvo.decisao === "aceito" && !alvo.vinheta && (
             <Card><CardContent className="p-4 text-sm">O caso ainda não foi publicado. Volte mais tarde.</CardContent></Card>
           )}
-          {alvo.decisao === "aceito" && alvo.vinheta && !alvo.vinheta.moment && (
+          {alvo.decisao === "aceito" && alvo.vinheta?.prazo_vencido && (
+            <Card><CardContent className="space-y-1 p-4 text-sm">
+              <p className="font-medium">O prazo desta etapa terminou.</p>
+              <p className="text-muted-foreground">Nada muda na sua nota. Se você ainda quer responder, fale com o professor.</p>
+            </CardContent></Card>
+          )}
+          {alvo.decisao === "aceito" && alvo.vinheta && !alvo.vinheta.moment && !alvo.vinheta.prazo_vencido && (
             <Card><CardContent className="space-y-1 p-4 text-sm">
               <p className="flex items-center gap-2 font-medium"><ShieldCheck className="h-4 w-4 text-primary" />{alvo.vinheta.feitas.includes("pos") ? "Você já respondeu as duas etapas. Obrigado!" : "Você já respondeu a primeira etapa. Obrigado!"}</p>
               {!alvo.vinheta.feitas.includes("pos") && <p className="text-muted-foreground">A segunda etapa é liberada pelo professor depois da atividade. Volte aqui com o mesmo código.</p>}
@@ -105,7 +113,7 @@ function FormularioVinheta({ chamar, projectId, v, onFeito }: { chamar: (b: Reco
     setEnviando(true);
     try {
       const r = await chamar({ action: "vinheta_responder", project_id: projectId, vignette_id: v.vignette_id, moment: v.moment, decision: decisao, justification: texto });
-      if (r?.ok === false) toast.error(r.motivo === "ainda_nao" ? "Esta etapa ainda não foi liberada." : "Não foi possível registrar a resposta.");
+      if (r?.ok === false) toast.error(r.motivo === "ainda_nao" ? "Esta etapa ainda não foi liberada." : r.motivo === "prazo" ? "O prazo desta etapa terminou." : "Não foi possível registrar a resposta.");
       else { toast.success("Resposta registrada. Obrigado!"); onFeito(); }
     } catch (e: any) { toast.error(e?.message || "Não foi possível registrar a resposta."); }
     setEnviando(false);
@@ -115,7 +123,7 @@ function FormularioVinheta({ chamar, projectId, v, onFeito }: { chamar: (b: Reco
     <Card>
       <CardHeader><CardTitle className="text-base">{v.title}</CardTitle></CardHeader>
       <CardContent className="space-y-4">
-        <p className="text-xs text-muted-foreground">{v.moment === "pre" ? "Primeira etapa (antes da atividade)." : "Segunda etapa (depois da atividade)."} Não existe resposta certa: o que interessa é como você pensa. Sua resposta não vale nota.</p>
+        <p className="text-xs text-muted-foreground">{v.moment === "pre" ? "Primeira etapa (antes da atividade)." : "Segunda etapa (depois da atividade)."}{v.prazo ? ` Prazo: ${new Date(v.prazo).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}.` : ""} Não existe resposta certa: o que interessa é como você pensa. Sua resposta não vale nota.</p>
         <div className="whitespace-pre-wrap rounded-md border bg-muted/30 p-3 text-sm leading-relaxed">{v.scenario}</div>
         <div className="space-y-2">
           <p className="text-sm font-medium">{v.question}</p>

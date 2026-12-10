@@ -13,6 +13,7 @@ import { adminClient } from "../_shared/auth-guard.ts";
 import { decisaoDoAluno, projetoColetando, termoVigente } from "../_shared/research-project.ts";
 import { identificarAluno } from "../_shared/pesquisa-credencial.ts";
 import { atividadeConcluida, calcularEscore, validarRespostas, type Instrumento } from "../_shared/pesquisa-instrumentos.ts";
+import { ordemDoAluno } from "../_shared/pesquisa-vinheta.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -60,15 +61,26 @@ serve(async (req) => {
         // Vinheta (estudo E6): o "antes" fica aberto; o "depois" só quando o docente libera para a turma. Uma resposta de cada.
         let vinheta: unknown = null;
         if (eu.modulo === "vinheta" && d.decisao === "aceito") {
-          const { data: vg } = await db.from("research_vignettes").select("*").eq("project_id", p.id).maybeSingle();
-          if (vg) {
-            const { data: feitas } = await db.from("research_vignette_responses").select("moment").eq("vignette_id", vg.id).eq("student_email", eu.email);
+          // Duas vinhetas equivalentes (A e B), em ordem cruzada por aluno: quem responde A no antes responde B no depois.
+          const { data: vgs } = await db.from("research_vignettes").select("*").eq("project_id", p.id);
+          const vA = (vgs || []).find((x: any) => x.slot === "A"), vB = (vgs || []).find((x: any) => x.slot === "B");
+          if (vA && vB) {
+            const { data: feitas } = await db.from("research_vignette_responses").select("moment").eq("project_id", p.id).eq("student_email", eu.email);
             const ja = new Set((feitas || []).map((f: any) => f.moment));
-            const { data: vinc } = await db.from("research_project_classes").select("vinheta_pos_aberta").eq("project_id", p.id).eq("class_id", eu.classId).maybeSingle();
-            const momento = !ja.has("pre") ? "pre" : (!ja.has("pos") && vinc?.vinheta_pos_aberta ? "pos" : null);
+            const { data: vinc } = await db.from("research_project_classes").select("vinheta_pos_aberta, vinheta_pre_prazo, vinheta_pos_prazo").eq("project_id", p.id).eq("class_id", eu.classId).maybeSingle();
+            const ordem = await ordemDoAluno(p.id, eu.email);
+            const agora = Date.now();
+            const vencido = (prazo: string | null | undefined) => !!prazo && new Date(prazo).getTime() < agora;
+            let momento: "pre" | "pos" | null = !ja.has("pre") ? "pre" : (!ja.has("pos") && vinc?.vinheta_pos_aberta ? "pos" : null);
+            // Prazo vencido: a etapa fecha e o aluno vê o aviso (o docente pode estender a data).
+            const prazoVencido = momento === "pre" ? vencido(vinc?.vinheta_pre_prazo) : momento === "pos" ? vencido(vinc?.vinheta_pos_prazo) : false;
+            const etapaVencida = prazoVencido ? momento : null;
+            if (prazoVencido) momento = null;
+            const prazoDe = momento === "pre" ? vinc?.vinheta_pre_prazo : momento === "pos" ? vinc?.vinheta_pos_prazo : null;
+            const vg = momento ? (ordem[momento] === "A" ? vA : vB) : null;
             vinheta = {
-              vignette_id: vg.id, moment: momento, feitas: [...ja],
-              ...(momento ? { title: vg.title, scenario: vg.scenario, question: vg.question, options: vg.options, justification_prompt: vg.justification_prompt } : {}),
+              vignette_id: vg?.id ?? null, moment: momento, feitas: [...ja], prazo: prazoDe ?? null, prazo_vencido: etapaVencida,
+              ...(vg ? { title: vg.title, scenario: vg.scenario, question: vg.question, options: vg.options, justification_prompt: vg.justification_prompt } : {}),
             };
           }
         }
@@ -114,13 +126,20 @@ serve(async (req) => {
       if (eu.modulo !== "vinheta") return json({ ok: false, motivo: "acesso" });
       const atual = await decisaoDoAluno(db, projectId, eu.email);
       if (atual.decisao !== "aceito") return json({ ok: false, motivo: "sem_aceite" });
-      const { data: vg } = await db.from("research_vignettes").select("*").eq("project_id", projectId).maybeSingle();
-      if (!vg || b.vignette_id !== vg.id) return json({ ok: false, motivo: "vinheta" });
-      const momento = b.moment === "pre" || b.moment === "pos" ? b.moment : null;
+      const momento: "pre" | "pos" | null = b.moment === "pre" || b.moment === "pos" ? b.moment : null;
       if (!momento) return json({ error: "Dados inválidos" }, 400);
+      // A vinheta do momento é a que a ordem cruzada reservou a este aluno; qualquer outra é recusada.
+      const { data: vgs } = await db.from("research_vignettes").select("*").eq("project_id", projectId);
+      const slot = (await ordemDoAluno(projectId, eu.email))[momento];
+      const vg = (vgs || []).find((x: any) => x.slot === slot);
+      if (!vg || b.vignette_id !== vg.id) return json({ ok: false, motivo: "vinheta" });
+      const { data: vinc } = await db.from("research_project_classes").select("vinheta_pos_aberta, vinheta_pre_prazo, vinheta_pos_prazo").eq("project_id", projectId).eq("class_id", eu.classId).maybeSingle();
+      if (momento === "pos" && !vinc?.vinheta_pos_aberta) return json({ ok: false, motivo: "ainda_nao" });
+      const prazo = momento === "pre" ? vinc?.vinheta_pre_prazo : vinc?.vinheta_pos_prazo;
+      if (prazo && new Date(prazo).getTime() < Date.now()) return json({ ok: false, motivo: "prazo" });
       if (momento === "pos") {
-        const { data: vinc } = await db.from("research_project_classes").select("vinheta_pos_aberta").eq("project_id", projectId).eq("class_id", eu.classId).maybeSingle();
-        if (!vinc?.vinheta_pos_aberta) return json({ ok: false, motivo: "ainda_nao" });
+        const { data: ant } = await db.from("research_vignette_responses").select("id").eq("project_id", projectId).eq("moment", "pre").eq("student_email", eu.email).maybeSingle();
+        if (!ant) return json({ ok: false, motivo: "ainda_nao" });
       }
       const decisao = typeof b.decision === "string" ? b.decision : "";
       if (!(vg.options as { id: string }[]).some((o) => o.id === decisao)) return json({ error: "Escolha uma das opções" }, 400);

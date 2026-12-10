@@ -11,7 +11,7 @@ export interface ExportResposta {
   exclusoes: Record<string, Record<string, number>>;
   instrumentos: { chave: string; titulo: string; modulo: string; momentos: string[]; itens: { id: string; text: string; reverse?: boolean }[]; escala: number[]; rotulos: Record<string, string> | null; referencia: string | null; validada: boolean }[];
   turmas: { modulos: string[]; condicao: string }[];
-  vinheta?: { titulo: string; caso: string; pergunta: string; opcoes: { id: string; text: string }[]; pedido_de_justificativa: string; rubrica_versao: string; rubrica: { id: string; label: string; weight: number; descricao: string }[] };
+  vinheta?: { vinhetas: { vinheta: string; titulo: string; caso: string; pergunta: string; opcoes: { id: string; text: string }[]; pedido_de_justificativa: string }[]; rubrica_versao: string; rubrica: { id: string; label: string; weight: number; descricao: string }[] };
   tabelas: Record<string, { colunas: string[]; linhas: unknown[][]; descricoes: Record<string, string> }>;
 }
 
@@ -66,7 +66,7 @@ ${instr.length ? instr.join("\n") : "- nenhum instrumento aplicado."}
 - Júri: juri_avaliacoes traz a nota vigente (nota) e, em nota_original_ia, a nota geral que a IA deu antes de qualquer edição do docente. A nota original só existe nas correções feitas depois de esse campo existir; nas anteriores fica vazia.
 - Júri, colegas: juri_pares.csv traz a avaliação entre colegas (preparação, atuação e colaboração, 0 a 5). Cada integrante avalia os OUTROS do próprio grupo, então mede contribuição individual dentro do grupo, não o desempenho do grupo. Comparar a média dos colegas com a nota do grupo é uma associação, não uma concordância entre avaliadores. A sessao_id liga com juri_avaliacoes.csv. A rubrica da IA do Júri (pesos e critérios) está em ia_registros pela versão da rubrica.
 - Júri, argumentos escritos: juri_argumentos.csv traz uma linha por resposta longa (30 caracteres ou mais) de cada campo dos formulários do Júri, com papel, pergunta, tamanho e, se você pediu o texto limpo, o texto. codigo_ia é o código dado pela IA no livro de códigos de argumentos e codigo_humano o do revisor (só nas unidades revisadas na amostra); livro_versao diz qual versão do livro valeu. O livro inicial é um ponto de partida do projeto, SEM validação na literatura; o kappa IA × revisor da tela de codificação é a evidência de confiabilidade. A unidade de análise continua sendo o grupo.
-- Vinheta ética (estudo do Júri): vinheta_respostas.csv traz uma linha por resposta, antes (pre) e depois (pos), com a nota da IA, a do segundo juiz e a do docente (só na subamostra cega). O caso, as opções e a rubrica estão em vinheta.json. A rubrica é do projeto e NÃO tem validação psicométrica: a validade da nota vem da concordância IA × docente (pares_ia_humano.csv) e IA × IA (pares_ia_ia.csv), módulo "vinheta". A IA e o docente não viram o momento (antes ou depois) nem a turma. As duas turmas respondem a MESMA vinheta, então parte da mudança pode ser lembrança do caso; a comparação entre turmas controla isso, mas só se houver turma de comparação.
+- Vinheta ética (estudo do Júri): vinheta_respostas.csv traz uma linha por resposta, antes (pre) e depois (pos), com a nota da IA, a do segundo juiz e a do docente (só na subamostra cega). Os dois casos (A e B), as opções e a rubrica estão em vinheta.json. A rubrica é do projeto e NÃO tem validação psicométrica: a validade da nota vem da concordância IA × docente (pares_ia_humano.csv) e IA × IA (pares_ia_ia.csv), módulo "vinheta". A IA e o docente não viram o momento (antes ou depois) nem a turma. Há duas vinhetas equivalentes (coluna vinheta: A ou B) e cada aluno responde uma no antes e a outra no depois, em ordem cruzada (coluna ordem: AB ou BA), o que separa a diferença entre as vinhetas da mudança do aluno. NÃO há turma de comparação: o desenho é antes e depois no mesmo grupo e não permite afirmar que o Júri causou a mudança (efeito de ter estudado o processo, de repetir a tarefa e de amadurecimento ficam misturados).
 - Anamnese: o par IA × docente cobre só o registro escrito. nota_humana é a pontuação que o docente confirmou; nota_ia é a sugestão da IA e fica vazia nas respostas pontuadas à mão ou corrigidas antes de a saída ser registrada por resposta.
 - Paciente Virtual: o segundo juiz (pares_ia_ia) tem duas escalas separadas: vp (IDCG, 1 a 5) e vp_nota (nota final, 0 a 10).
 - Provas: provas_sessoes e provas_respostas trazem acerto, pontos e a confiança por item (1 pouca, 2 média, 3 muita). A confiança só existe nas provas em que o docente ligou a opção e só em questões objetivas.
@@ -154,11 +154,17 @@ if (all(c("pre", "pos") %in% names(largo))) {
 ` : ""}${tem("vinheta_respostas") ? `
 # 3b. Vinheta ética antes e depois (estudo do Júri), nota da IA com rubrica fixa
 vg <- ler("vinheta_respostas.csv") |> filter(!is.na(nota_ia))
-vl <- vg |> select(id_pesq, condicao_turma, momento, nota_ia) |> pivot_wider(names_from = momento, values_from = nota_ia) |> filter(!is.na(pre), !is.na(pos))
+vl <- vg |> select(id_pesq, momento, vinheta, ordem, nota_ia) |> pivot_wider(names_from = momento, values_from = c(nota_ia, vinheta)) |> filter(!is.na(nota_ia_pre), !is.na(nota_ia_pos))
 cat("\\nVinheta: alunos com antes e depois =", nrow(vl), "\\n")
-print(vl |> group_by(condicao_turma) |> summarise(n = n(), pre = mean(pre), pos = mean(pos), mudanca = mean(pos - pre)))
-# Efeito da condição ajustado pelo antes (ANCOVA simples). Com poucas turmas, a turma é a unidade: trate como descritivo.
-if (n_distinct(vl$condicao_turma) > 1 && nrow(vl) >= 10) print(summary(lm(pos ~ pre + condicao_turma, data = vl)))
+print(vl |> summarise(n = n(), pre = mean(nota_ia_pre), pos = mean(nota_ia_pos), mudanca = mean(nota_ia_pos - nota_ia_pre)))
+# Sem turma de comparação: antes e depois no MESMO grupo. A ordem cruzada (AB x BA) separa a dificuldade das vinhetas da mudança do aluno.
+vl$ordem <- factor(vl$ordem)
+if (nrow(vl) >= 10) {
+  print(t.test(vl$nota_ia_pos, vl$nota_ia_pre, paired = TRUE))
+  # Mudança (depois - antes) por ordem: se AB e BA mudam em sentidos opostos, a diferença entre as vinhetas pesa mais que o Júri.
+  print(vl |> group_by(ordem) |> summarise(n = n(), mudanca = mean(nota_ia_pos - nota_ia_pre)))
+  if (n_distinct(vl$ordem) > 1) print(summary(lm(I(nota_ia_pos - nota_ia_pre) ~ ordem, data = vl)))
+}
 # Validade da nota da IA: IA x docente na subamostra cega e IA x segundo juiz (ver pares_ia_humano.csv e pares_ia_ia.csv, modulo "vinheta").
 ` : ""}${tem("eventos") ? `
 # 4. Eventos: passos por aluno e módulo

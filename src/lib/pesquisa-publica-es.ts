@@ -297,7 +297,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
         "Nota vigente (0 a 10), nota por criterio, y si la nota nació de la IA y si el docente la editó.",
         "Evaluación entre compañeros del mismo grupo (preparación, actuación y colaboración, de 0 a 5), con código de quien evaluó y de quien fue evaluado.",
         "Respuestas escritas en los formularios del juicio simulado (texto sin nombre ni correo), que pueden ser codificadas por IA y por un revisor humano según un libro de códigos de argumentación, solo de grupos en los que todos aceptaron el consentimiento.",
-        "Viñeta ética antes y después: la decisión elegida y la justificación escrita, respondidas en una página propia (código del grupo y correo), también por el grupo de comparación, y la nota dada por IA y por docente sin saber si la respuesta es del antes o del después.",
+        "Viñeta ética antes y después: la decisión elegida y la justificación escrita, respondidas en casa, en una página propia (código del grupo y correo), con dos viñetas equivalentes en orden cruzado sorteado por estudiante, y la nota dada por IA y por docente sin saber si la respuesta es del antes o del después.",
         "Salida de la IA con modelo, proveedor, hash del prompt, criterios y pesos de la rúbrica usada.",
         "Eventos de uso y perfil opcional.",
       ],
@@ -318,7 +318,7 @@ export const PESQUISA_ES: ConteudoPesquisa = {
       limites: [
         "La nota original de la IA se guarda ahora en cada corrección nueva, y el paquete la trae junto a la vigente. En correcciones hechas antes, si el docente editó, la nota original no existe.",
         "El segundo juez solo corre en sesiones del propio administrador del proyecto.",
-        "La rúbrica de la viñeta ética es del proyecto y no tiene validación psicométrica: la confianza en la nota viene de la concordancia entre IA y docente en una submuestra. Las dos etapas usan el mismo caso, así que parte del cambio puede ser recuerdo; por eso el diseño depende del grupo de comparación.",
+        "La rúbrica de la viñeta ética es del proyecto y no tiene validación psicométrica: la confianza en la nota viene de la concordancia entre IA y docente en una submuestra. Como todos los estudiantes hacen el Juicio, no hay grupo de comparación: el diseño es un antes y después en el mismo grupo y no permite afirmar que el Juicio causó el cambio. Las dos viñetas equivalentes, en orden cruzado, separan la dificultad de cada caso del cambio del estudiante.",
         "La evaluación entre compañeros mide la contribución de cada integrante dentro de su propio grupo, no el desempeño del grupo. Compararla con la nota del grupo muestra asociación, no concordancia entre evaluadores.",
         "La unidad es el grupo, y los análisis deben tratar la dependencia entre integrantes.",
         "Ninguno de estos recursos se ha usado aún con datos reales.",
