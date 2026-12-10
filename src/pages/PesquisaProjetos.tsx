@@ -232,7 +232,7 @@ function Projeto({ id, voltar }: { id: string; voltar: () => void }) {
       <Card>
         <CardHeader><CardTitle className="text-base">Turmas e módulos</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          <p className="text-xs text-muted-foreground">Perguntam o termo ao aluno: Paciente Virtual, Anamnese, SOAP, Reconciliação, Documentação e Júri. OSCE e Provas ainda não perguntam.</p>
+          <p className="text-xs text-muted-foreground">Perguntam o termo ao aluno: Paciente Virtual, Anamnese, SOAP, Reconciliação, Documentação, Júri e Provas (o termo aparece antes de a prova abrir). O OSCE ainda não pergunta.</p>
           {d.turmas.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma turma vinculada.</p> : (
             <div className="space-y-2">
               {d.turmas.map((t: any) => (

@@ -112,8 +112,12 @@ if (nrow(cor) >= 10 && requireNamespace("lme4", quietly = TRUE)) {
                        ia_10 = ifelse(escala == "pontos", 10 * nota_ia_original / pontos_max, nota_ia_original),
                        dif_abs = abs(nota_final_10 - ia_10)) |> filter(!is.na(dif_abs))
   # Quanto a nota final se afasta da IA em cada braço (esperado: menor no assistido, por ancoragem)
-  m <- lme4::lmer(dif_abs ~ braco + modulo + (1 | avaliador) + (1 | id_pesq), data = cor)
-  print(summary(m))
+  # Efeitos aleatórios só entram quando há mais de um nível e repetição (com um único docente, lmer recusa (1 | avaliador)).
+  ef <- c(if (n_distinct(cor$avaliador) > 1) "(1 | avaliador)", if (n_distinct(cor$id_pesq) < nrow(cor)) "(1 | id_pesq)")
+  efx <- c("braco", if (n_distinct(cor$modulo) > 1) "modulo")
+  fm <- as.formula(paste("dif_abs ~", paste(c(efx, ef), collapse = " + ")))
+  m <- tryCatch(if (length(ef)) lme4::lmer(fm, data = cor) else lm(fm, data = cor), error = function(e) { message("Modelo não ajustado: ", conditionMessage(e)); NULL })
+  if (!is.null(m)) print(summary(m))
 }
 # Subamostra comum (sempre cega): confiabilidade entre os dois docentes
 dd <- ler("pares_docente_docente.csv")
@@ -133,7 +137,7 @@ if (!is.null(av) && nrow(av) > 0) {
   print(av |> count(braco, invencao))
   # Concordância entre os avaliadores cegos (fidelidade)
   largo <- av |> select(rodada_id, avaliador, fidelidade) |> pivot_wider(names_from = avaliador, values_from = fidelidade)
-  if (requireNamespace("irr", quietly = TRUE) && ncol(largo) >= 3) print(irr::icc(as.matrix(largo[, -1]), model = "twoway", type = "agreement", unit = "single")$value)
+  if (requireNamespace("irr", quietly = TRUE) && ncol(largo) >= 3) { mm <- as.matrix(largo[, -1]); mm <- mm[complete.cases(mm), , drop = FALSE]; if (nrow(mm) >= 5) print(irr::icc(mm, model = "twoway", type = "agreement", unit = "single")$value) }
 }
 pc <- ler("feedback_percepcao.csv")
 if (!is.null(pc) && nrow(pc) > 0) print(pc |> group_by(braco) |> summarise(n = n(), across(c(descreveu, util, justo, motivou, mudaria), mean)))
