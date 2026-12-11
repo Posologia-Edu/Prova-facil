@@ -7466,6 +7466,75 @@ export type Database = {
           },
         ]
       }
+      research_synthetic_human: {
+        Row: {
+          created_at: string
+          id: string
+          idcg_active_listening: number | null
+          idcg_conduct: number | null
+          idcg_empathy: number | null
+          idcg_reasoning: number | null
+          idcg_safety: number | null
+          idcg_score: number | null
+          isc_count: number | null
+          isc_risk: string | null
+          isc_score: number | null
+          notes: string | null
+          ordem: number
+          owner_id: string
+          rated_at: string | null
+          run_id: string
+          unsafe_conducts: Json | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          idcg_active_listening?: number | null
+          idcg_conduct?: number | null
+          idcg_empathy?: number | null
+          idcg_reasoning?: number | null
+          idcg_safety?: number | null
+          idcg_score?: number | null
+          isc_count?: number | null
+          isc_risk?: string | null
+          isc_score?: number | null
+          notes?: string | null
+          ordem: number
+          owner_id: string
+          rated_at?: string | null
+          run_id: string
+          unsafe_conducts?: Json | null
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          idcg_active_listening?: number | null
+          idcg_conduct?: number | null
+          idcg_empathy?: number | null
+          idcg_reasoning?: number | null
+          idcg_safety?: number | null
+          idcg_score?: number | null
+          isc_count?: number | null
+          isc_risk?: string | null
+          isc_score?: number | null
+          notes?: string | null
+          ordem?: number
+          owner_id?: string
+          rated_at?: string | null
+          run_id?: string
+          unsafe_conducts?: Json | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_synthetic_human_run_id_fkey"
+            columns: ["run_id"]
+            isOneToOne: true
+            referencedRelation: "research_synthetic_runs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_synthetic_runs: {
         Row: {
           batch_label: string | null
