@@ -7270,6 +7270,8 @@ export type Database = {
           project_id: string
           vinheta_code: string | null
           vinheta_pos_aberta: boolean
+          vinheta_pos_prazo: string | null
+          vinheta_pre_prazo: string | null
         }
         ComputedFields: never
         Insert: {
@@ -7281,6 +7283,8 @@ export type Database = {
           project_id: string
           vinheta_code?: string | null
           vinheta_pos_aberta?: boolean
+          vinheta_pos_prazo?: string | null
+          vinheta_pre_prazo?: string | null
         }
         Update: {
           class_id?: string
@@ -7291,6 +7295,8 @@ export type Database = {
           project_id?: string
           vinheta_code?: string | null
           vinheta_pos_aberta?: boolean
+          vinheta_pos_prazo?: string | null
+          vinheta_pre_prazo?: string | null
         }
         Relationships: [
           {
@@ -7506,6 +7512,42 @@ export type Database = {
           },
         ]
       }
+      research_vignette_lembretes: {
+        Row: {
+          class_id: string
+          id: string
+          moment: string
+          project_id: string
+          sent_at: string
+          student_email: string
+        }
+        ComputedFields: never
+        Insert: {
+          class_id: string
+          id?: string
+          moment: string
+          project_id: string
+          sent_at?: string
+          student_email: string
+        }
+        Update: {
+          class_id?: string
+          id?: string
+          moment?: string
+          project_id?: string
+          sent_at?: string
+          student_email?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_vignette_lembretes_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "research_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_vignette_responses: {
         Row: {
           decision: string
@@ -7622,6 +7664,7 @@ export type Database = {
           project_id: string
           question: string
           scenario: string
+          slot: string
           title: string
         }
         ComputedFields: never
@@ -7633,6 +7676,7 @@ export type Database = {
           project_id: string
           question: string
           scenario: string
+          slot?: string
           title: string
         }
         Update: {
@@ -7643,13 +7687,14 @@ export type Database = {
           project_id?: string
           question?: string
           scenario?: string
+          slot?: string
           title?: string
         }
         Relationships: [
           {
             foreignKeyName: "research_vignettes_project_id_fkey"
             columns: ["project_id"]
-            isOneToOne: true
+            isOneToOne: false
             referencedRelation: "research_projects"
             referencedColumns: ["id"]
           },
