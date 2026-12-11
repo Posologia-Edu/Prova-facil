@@ -18,6 +18,7 @@ import { montarZip, type ExportResposta } from "@/lib/pesquisa-export";
 import { concordancia, fmt, icBootstrap, type ParNotas } from "@/lib/pesquisa-concordancia";
 import { rascunhoMetodos } from "@/lib/pesquisa-metodos";
 import { VinhetaCard } from "@/components/pesquisa/VinhetaCard";
+import { SinteticoEstudoCard } from "@/components/pesquisa/SinteticoEstudoCard";
 
 const MODULOS: Record<string, string> = {
   vp: "Paciente Virtual", anamnese: "Anamnese", soap: "SOAP", recon: "Reconciliação", doc: "Documentação", juri: "Júri Simulado", osce: "OSCE", prova: "Provas",
@@ -114,6 +115,7 @@ export default function PesquisaProjetos() {
       )}
 
       <SinteticoCard />
+      <SinteticoEstudoCard />
 
       <Dialog open={novo} onOpenChange={setNovo}>
         <DialogContent>

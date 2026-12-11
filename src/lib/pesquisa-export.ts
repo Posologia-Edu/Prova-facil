@@ -19,7 +19,7 @@ const csvCelula = (v: unknown): string => {
   const s = v === null || v === undefined ? "" : String(v);
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
-const csv = (colunas: string[], linhas: unknown[][]) => "\uFEFF" + [colunas, ...linhas].map((l) => l.map(csvCelula).join(",")).join("\r\n") + "\r\n";
+export const csv = (colunas: string[], linhas: unknown[][]) => "\uFEFF" + [colunas, ...linhas].map((l) => l.map(csvCelula).join(",")).join("\r\n") + "\r\n";
 
 const MOTIVOS: Record<string, string> = {
   antes_da_aprovacao_do_cep: "atividade anterior à data de aprovação do CEP",
