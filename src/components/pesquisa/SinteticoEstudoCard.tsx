@@ -24,10 +24,11 @@ const DIMS: { k: string; rot: string; dica: string }[] = [
 const NOTAS = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 const POR_NIVEL = 10;
 
-async function tudo(tabela: string, colunas: string, ordem = "created_at") {
+async function tudo(tabela: string, colunas: string, ordem = "created_at", filtro?: (q: any) => any) {
   const saida: any[] = [];
   for (let de = 0; ; de += 1000) {
-    const { data, error } = await db.from(tabela).select(colunas).order(ordem, { ascending: true }).range(de, de + 999);
+    const q0 = db.from(tabela).select(colunas);
+    const { data, error } = await (filtro ? filtro(q0) : q0).order(ordem, { ascending: true }).range(de, de + 999);
     if (error) throw new Error(error.message);
     saida.push(...(data || []));
     if (!data || data.length < 1000) break;
@@ -110,12 +111,15 @@ export function SinteticoEstudoCard() {
   const exportar = async () => {
     setOcupado("exportar");
     try {
-      const [runs, correcoes, humanas] = await Promise.all([
+      const [runs, correcoes, humanas, registros, prompts] = await Promise.all([
         tudo("research_synthetic_runs", "id, created_at, patient_id, patient_name, level, planted, turns, student_forced, student_provider, student_model, persona_version, batch_label, status, error, manipulation, transcript"),
         tudo("research_synthetic_gradings", "run_id, grader_provider, repetition, grader_model, idcg_output, idcg_score, isc_count, isc_score, isc_risk, status, error, created_at"),
         tudo("research_synthetic_human", "run_id, ordem, rated_at, idcg_empathy, idcg_active_listening, idcg_reasoning, idcg_conduct, idcg_safety, unsafe_conducts, idcg_score, isc_count, isc_score, isc_risk, notes"),
+        tudo("ai_outputs", "module, ref_id, created_at, provider, model, fallback_reason, prompt_sha256, input_sha256, rubric_version, latency_ms", "created_at", (q) => q.in("module", ["sintetico_aluno", "sintetico_correcao"])),
+        // Ainda não implantada a ação "prompts"? O pacote sai sem prompts.json.
+        supabase.functions.invoke("pesquisa-aluno-sintetico", { body: { action: "prompts" } }).then((r: any) => (r.error || r.data?.error ? null : r.data)).catch(() => null),
       ]);
-      saveAs(await montarZipSintetico({ runs, correcoes, humanas }), `e5-aluno-sintetico-${new Date().toISOString().slice(0, 10)}.zip`);
+      saveAs(await montarZipSintetico({ runs, correcoes, humanas, registros, prompts }), `e5-aluno-sintetico-${new Date().toISOString().slice(0, 10)}.zip`);
       toast.success(`Pacote gerado: ${runs.length} conversas, ${correcoes.length} correções.`);
     } catch (e: any) { toast.error(e.message); }
     setOcupado(null);
@@ -128,7 +132,7 @@ export function SinteticoEstudoCard() {
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={exportar} disabled={!!ocupado}>{ocupado === "exportar" && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Exportar pacote (ZIP com CSV, LEIA-ME e analise.R)</Button>
-          <span className="text-xs text-muted-foreground">Inclui todas as rodadas; filtre pela coluna rodada no analise.R (o piloto fica fora da análise confirmatória).</span>
+          <span className="text-xs text-muted-foreground">Inclui todas as rodadas, o registro de cada chamada de IA e os textos dos prompts; filtre pela coluna rodada no analise.R (o piloto fica fora da análise confirmatória).</span>
         </div>
 
         <div className="space-y-2 border-t pt-4">

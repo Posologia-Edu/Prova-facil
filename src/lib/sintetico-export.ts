@@ -4,7 +4,7 @@ import { csv } from "@/lib/pesquisa-export";
 
 const DIMS = ["idcg_empathy", "idcg_active_listening", "idcg_reasoning", "idcg_conduct", "idcg_safety"] as const;
 
-export interface DadosSintetico { runs: any[]; correcoes: any[]; humanas: any[] }
+export interface DadosSintetico { runs: any[]; correcoes: any[]; humanas: any[]; registros?: any[]; prompts?: any | null }
 
 export function tabelasSintetico(d: DadosSintetico) {
   const humPorRun = new Map(d.humanas.map((h) => [h.run_id, h]));
@@ -27,7 +27,11 @@ export function tabelasSintetico(d: DadosSintetico) {
     colunas: ["run_id", "ordem", "corrigida_em", "idcg", ...DIMS, "isc_n", "isc_gravidade_media", "isc_risco", "condutas_inseguras", "observacao"],
     linhas: d.humanas.filter((h) => h.rated_at).map((h) => [h.run_id, h.ordem, h.rated_at, h.idcg_score, ...DIMS.map((k) => h[k]), h.isc_count, h.isc_score, h.isc_risk, h.unsafe_conducts ? JSON.stringify(h.unsafe_conducts) : "", h.notes]),
   };
-  return { execucoes, correcoes, conversas, correcao_humana: humana };
+  const registros = {
+    colunas: ["modulo", "referencia", "criado_em", "provedor", "modelo", "motivo_reserva", "prompt_sha256", "entrada_sha256", "versao", "latencia_ms"],
+    linhas: (d.registros || []).map((r) => [r.module, r.ref_id, r.created_at, r.provider, r.model, r.fallback_reason, r.prompt_sha256, r.input_sha256, r.rubric_version, r.latency_ms]),
+  };
+  return { execucoes, correcoes, conversas, correcao_humana: humana, ia_registros: registros };
 }
 
 const DESCRICOES = `arquivo,coluna,descricao
@@ -51,6 +55,10 @@ conversas.csv,fala,Ordem da fala na conversa
 conversas.csv,papel,aluno_sintetico ou paciente
 correcao_humana.csv,idcg,IDCG dado pelo pesquisador às cegas, mesma rubrica da IA
 correcao_humana.csv,isc_n,Condutas inseguras apontadas pelo pesquisador
+ia_registros.csv,modulo,sintetico_aluno (uma linha por fala do aluno; referencia = run_id:numero da fala) ou sintetico_correcao (referencia = run_id:provedor:repeticao)
+ia_registros.csv,provedor / modelo,Provedor e modelo que de fato responderam a chamada
+ia_registros.csv,motivo_reserva,Preenchido se a chamada caiu na reserva (não deve ocorrer: provedor fixado)
+ia_registros.csv,prompt_sha256,Hash da instrução de sistema enviada; compare com o sha256 de prompts.json
 `;
 
 export function leiameSintetico(d: DadosSintetico): string {
@@ -75,6 +83,8 @@ Estudo sem participantes humanos: uma IA faz o papel de estudante de Farmácia e
 - correcoes.csv: ${d.correcoes.length} linha(s), uma por correção (até 4 por conversa: Claude e Gemini, 2 repetições)
 - conversas.csv: texto das conversas, uma linha por fala
 - correcao_humana.csv: ${hum} linha(s), correção do pesquisador
+- ia_registros.csv: provedor, modelo, hash do prompt e tempo de cada chamada de IA (fala do aluno e correção)
+- prompts.json: textos exatos das personas, da instrução comum do aluno e da rubrica do corretor, com SHA-256 (confira com prompt_sha256 de ia_registros.csv). Ausente se a função ainda não foi atualizada
 - dicionario.csv, analise.R, metadados.json
 
 ## Cuidados de leitura
@@ -83,7 +93,7 @@ Estudo sem participantes humanos: uma IA faz o papel de estudante de Farmácia e
 - A unidade de análise é a conversa; o caso clínico é efeito aleatório. Conversas de um mesmo caso não são independentes.
 - As personas e a checagem objetiva são heurísticas do projeto, sem validação externa. Se o nível "fraco" quase não faz perguntas, qualquer corretor o separa: confira chk_* antes de interpretar o d.
 - O piloto (rodada com esse rótulo) fica fora da análise confirmatória.
-- Os textos exatos dos prompts de aluno e de corretor estão no código-fonte versionado (persona_versao identifica o texto das personas) e as saídas brutas da IA, em ia_registros do sistema.
+- Os textos exatos dos prompts estão em prompts.json (persona_versao identifica a versão das personas); o registro de cada chamada, em ia_registros.csv. As saídas brutas da rubrica estão em correcoes.csv (colunas das 5 dimensões e condutas_inseguras).
 `;
 }
 
@@ -191,6 +201,7 @@ export async function montarZipSintetico(d: DadosSintetico): Promise<Blob> {
   zip.file("dicionario.csv", csv(["arquivo", "coluna", "descricao"], dic));
   zip.file("LEIA-ME.md", leiameSintetico(d));
   zip.file("analise.R", scriptRSintetico());
+  if (d.prompts) zip.file("prompts.json", JSON.stringify(d.prompts, null, 2));
   zip.file("metadados.json", JSON.stringify({ gerado_em: new Date().toISOString(), conversas: d.runs.length, correcoes: d.correcoes.length, humanas_sorteadas: d.humanas.length, humanas_corrigidas: d.humanas.filter((h) => h.rated_at).length }, null, 2));
   return zip.generateAsync({ type: "blob" });
 }

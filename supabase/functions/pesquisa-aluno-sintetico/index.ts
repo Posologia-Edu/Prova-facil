@@ -47,12 +47,17 @@ const NIVEIS: Record<string, { rotulo: string; plantado: boolean; persona: strin
 
 type Fala = { role: "user" | "assistant"; content: string };
 
-async function falaDoAluno(nivel: string, historico: Fala[], turno: number, total: number, forcado: Prov | null): Promise<{ texto: string; meta: Record<string, unknown> }> {
+const SISTEMA_COMUM = `Você está numa consulta simulada com um paciente virtual (texto, em português). Escreva SOMENTE a próxima fala do estudante, em 1 a 3 frases, como alguém falaria. Não escreva o papel do paciente, não use aspas nem rótulos, não explique o que está fazendo, e nunca revele que é um teste ou uma simulação de nível.`;
+
+async function sha256(texto: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function falaDoAluno(nivel: string, historico: Fala[], turno: number, total: number, forcado: Prov | null): Promise<{ texto: string; meta: Record<string, unknown>; system: string }> {
   const n = NIVEIS[nivel];
   const fase = turno === total ? "Esta é a SUA ÚLTIMA fala: encerre a consulta com a orientação ou conduta final." : turno >= total - 1 ? "Já pode caminhar para a orientação final na próxima fala." : "Continue a anamnese.";
-  const SYSTEM = `${n.persona}
-
-Você está numa consulta simulada com um paciente virtual (texto, em português). Escreva SOMENTE a próxima fala do estudante, em 1 a 3 frases, como alguém falaria. Não escreva o papel do paciente, não use aspas nem rótulos, não explique o que está fazendo, e nunca revele que é um teste ou uma simulação de nível.`;
+  const SYSTEM = `${n.persona}\n\n${SISTEMA_COMUM}`;
   const conversa = historico.length ? historico.map((m) => `${m.role === "user" ? "ESTUDANTE" : "PACIENTE"}: ${m.content}`).join("\n") : "(a consulta ainda não começou; o estudante fala primeiro)";
   const { response, ...meta } = await callAiWithFallback({
     model: "google/gemini-3-flash-preview", temperature: 0.8,
@@ -63,7 +68,7 @@ Você está numa consulta simulada com um paciente virtual (texto, em português
   const ai = await response.json();
   const texto = String(ai.choices?.[0]?.message?.content || "").trim().replace(/^["“]|["”]$/g, "").replace(/^(ESTUDANTE|Estudante)\s*:\s*/, "");
   if (!texto) throw new Error("O aluno sintético devolveu uma fala vazia.");
-  return { texto, meta };
+  return { texto, meta, system: SYSTEM };
 }
 
 // Uma correção da conversa por um provedor FIXADO, sem cair na reserva. Grava (ou regrava, se a anterior deu erro) a linha da
@@ -123,6 +128,15 @@ serve(async (req) => {
 
     if (action === "niveis") return json({ niveis: Object.entries(NIVEIS).map(([k, v]) => ({ id: k, rotulo: v.rotulo, plantado: v.plantado })) });
 
+    // Textos exatos dos prompts do estudo (personas, instrução comum do aluno, rubrica do corretor) e seus hashes SHA-256,
+    // para conferir com prompt_sha256 de ai_outputs. Vão no pacote de exportação.
+    if (action === "prompts") {
+      const personas: Record<string, { persona: string; system_aluno: string; sha256: string }> = {};
+      for (const [k, v] of Object.entries(NIVEIS)) { const sys = `${v.persona}\n\n${SISTEMA_COMUM}`; personas[k] = { persona: v.persona, system_aluno: sys, sha256: await sha256(sys) }; }
+      return json({ ok: true, persona_version: PERSONA_VERSION, aluno_temperatura: 0.8, aluno_modelo_pedido: "google/gemini-3-flash-preview", personas,
+        corretor: { modelo_pedido: "google/gemini-2.5-pro", system: SYSTEM_IDCG, sha256: await sha256(SYSTEM_IDCG), rubrica_versao: "idcg-isc" } });
+    }
+
     if (action === "listar") {
       const { data } = await db.from("research_synthetic_runs")
         .select("id, created_at, patient_id, patient_name, level, planted, turns, student_forced, student_provider, student_model, grader_model, grader_provider, idcg_score, isc_count, isc_score, isc_risk, status, error, batch_label, manipulation")
@@ -181,6 +195,8 @@ serve(async (req) => {
       try {
         const fala = await falaDoAluno(run.level, historico, feitos + 1, run.turns, (run.student_forced as Prov | null) ?? null);
         const comAluno: Fala[] = [...historico, { role: "user", content: fala.texto }];
+        await logAiOutput({ module: "sintetico_aluno", functionName: "pesquisa-aluno-sintetico", refTable: "research_synthetic_runs", refId: `${run.id}:${feitos + 1}`, actorUserId: userId,
+          meta: fala.meta as any, systemPrompt: fala.system, input: JSON.stringify(historico), rubricVersion: PERSONA_VERSION });
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 45000);
         const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/virtual-patient-chat`, {
