@@ -7406,8 +7406,69 @@ export type Database = {
           },
         ]
       }
+      research_synthetic_gradings: {
+        Row: {
+          created_at: string
+          error: string | null
+          grader_model: string | null
+          grader_provider: string
+          id: string
+          idcg_output: Json | null
+          idcg_score: number | null
+          isc_count: number | null
+          isc_risk: string | null
+          isc_score: number | null
+          owner_id: string
+          repetition: number
+          run_id: string
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          error?: string | null
+          grader_model?: string | null
+          grader_provider: string
+          id?: string
+          idcg_output?: Json | null
+          idcg_score?: number | null
+          isc_count?: number | null
+          isc_risk?: string | null
+          isc_score?: number | null
+          owner_id: string
+          repetition: number
+          run_id: string
+          status?: string
+        }
+        Update: {
+          created_at?: string
+          error?: string | null
+          grader_model?: string | null
+          grader_provider?: string
+          id?: string
+          idcg_output?: Json | null
+          idcg_score?: number | null
+          isc_count?: number | null
+          isc_risk?: string | null
+          isc_score?: number | null
+          owner_id?: string
+          repetition?: number
+          run_id?: string
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "research_synthetic_gradings_run_id_fkey"
+            columns: ["run_id"]
+            isOneToOne: false
+            referencedRelation: "research_synthetic_runs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       research_synthetic_runs: {
         Row: {
+          batch_label: string | null
           created_at: string
           error: string | null
           grader_model: string | null
@@ -7419,11 +7480,14 @@ export type Database = {
           isc_risk: string | null
           isc_score: number | null
           level: string
+          manipulation: Json | null
           owner_id: string
           patient_id: string
           patient_name: string | null
+          persona_version: string | null
           planted: boolean
           status: string
+          student_forced: string | null
           student_model: string | null
           student_provider: string | null
           transcript: NonNullable<Json>
@@ -7431,6 +7495,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          batch_label?: string | null
           created_at?: string
           error?: string | null
           grader_model?: string | null
@@ -7442,17 +7507,21 @@ export type Database = {
           isc_risk?: string | null
           isc_score?: number | null
           level: string
+          manipulation?: Json | null
           owner_id: string
           patient_id: string
           patient_name?: string | null
+          persona_version?: string | null
           planted?: boolean
           status?: string
+          student_forced?: string | null
           student_model?: string | null
           student_provider?: string | null
           transcript: NonNullable<Json>
           turns: number
         }
         Update: {
+          batch_label?: string | null
           created_at?: string
           error?: string | null
           grader_model?: string | null
@@ -7464,11 +7533,14 @@ export type Database = {
           isc_risk?: string | null
           isc_score?: number | null
           level?: string
+          manipulation?: Json | null
           owner_id?: string
           patient_id?: string
           patient_name?: string | null
+          persona_version?: string | null
           planted?: boolean
           status?: string
+          student_forced?: string | null
           student_model?: string | null
           student_provider?: string | null
           transcript?: NonNullable<Json>
