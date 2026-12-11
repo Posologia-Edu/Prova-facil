@@ -99,6 +99,8 @@ serve(async (req) => {
       if (!pseudos.has(e)) pseudos.set(e, await pseudonimo(projectId, e));
       return pseudos.get(e)!;
     };
+    // Código estável do grupo do Júri (HMAC do id do grupo): serve para agrupar as análises sem usar nome nem lista de integrantes.
+    const grupoCod = (groupId: string) => pseudonimo(projectId, `grupo:${groupId}`);
     const grupoOk = (emails: string[]) => emails.length > 0 && emails.every((e) => aceitou(norm(e)));
     // deno-lint-ignore no-explicit-any
     const limpador = criarLimpador(roster.map((r: any) => r.student_name || ""));
@@ -389,7 +391,7 @@ serve(async (req) => {
         const porGrupo = new Map<string, string[]>();
         for (const a of alunos) porGrupo.set(a.group_id, [...(porGrupo.get(a.group_id) || []), norm(a.student_email)]);
         const sessoesJuri = new Set<string>();
-        const cols: Record<string, string> = { avaliacao_id: "Id", sessao_id: "Sessão do júri", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel avaliado (acusação, defesa, júri)", tipo_avaliador: "Quem avaliou", nota: "Nota vigente (0 a 10)", criterios: "Nota por critério (JSON)", gerada_por_ia: "A nota nasceu de IA", editada_pelo_docente: "O docente editou", nota_original_ia: "Nota geral que a IA deu antes de qualquer edição do docente (0 a 10). Vazio nas correções feitas antes deste campo existir e nas notas que não nasceram de IA" };
+        const cols: Record<string, string> = { avaliacao_id: "Id", sessao_id: "Sessão do júri", grupo_cod: "Código do grupo (agrupador estável para a análise)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel avaliado (acusação, defesa, júri)", tipo_avaliador: "Quem avaliou", nota: "Nota vigente (0 a 10)", criterios: "Nota por critério (JSON)", gerada_por_ia: "A nota nasceu de IA", editada_pelo_docente: "O docente editou", nota_original_ia: "Nota geral que a IA deu antes de qualquer edição do docente (0 a 10). Vazio nas correções feitas antes deste campo existir e nas notas que não nasceram de IA" };
         if (incluirTexto) cols.feedback = "Feedback (texto limpo)";
         const t = novaTabela(cols);
         // deno-lint-ignore no-explicit-any
@@ -411,7 +413,7 @@ serve(async (req) => {
           if (original != null) juriOriginal.set(`${e.session_id}:${e.evaluated_role}`, original);
           else if (e.ai_generated && !e.edited_by_teacher) juriOriginal.set(`${e.session_id}:${e.evaluated_role}`, Number(e.score));
           sessoesJuri.add(e.session_id);
-          addLinha(t, { avaliacao_id: e.id, sessao_id: e.session_id, grupo_pesq: codigos, papel: e.evaluated_role, tipo_avaliador: e.evaluator_type, nota: e.score, criterios: e.criteria_json, gerada_por_ia: e.ai_generated, editada_pelo_docente: e.edited_by_teacher, nota_original_ia: original, feedback: incluirTexto ? texto(e.feedback) : undefined });
+          addLinha(t, { avaliacao_id: e.id, sessao_id: e.session_id, grupo_cod: await grupoCod(e.group_id), grupo_pesq: codigos, papel: e.evaluated_role, tipo_avaliador: e.evaluator_type, nota: e.score, criterios: e.criteria_json, gerada_por_ia: e.ai_generated, editada_pelo_docente: e.edited_by_teacher, nota_original_ia: original, feedback: incluirTexto ? texto(e.feedback) : undefined });
         }
         tabelas.juri_avaliacoes = t;
         refsIa.push({ modulo: "juri", ids: [...sessoesJuri] });
@@ -425,7 +427,7 @@ serve(async (req) => {
         // deno-lint-ignore no-explicit-any
         for (const s of sessoesDosCasos) if (!sessaoDoCaso.has(s.case_id)) sessaoDoCaso.set(s.case_id, s.id);
         const colsPares: Record<string, string> = {
-          avaliacao_id: "Id", sessao_id: "Sessão do júri (liga com juri_avaliacoes)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel do grupo (acusação, defesa, júri)",
+          avaliacao_id: "Id", sessao_id: "Sessão do júri (liga com juri_avaliacoes)", grupo_cod: "Código do grupo (agrupador estável)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |", papel: "Papel do grupo (acusação, defesa, júri)",
           avaliador_pesq: "Código de quem avaliou", avaliado_pesq: "Código de quem foi avaliado (colega do mesmo grupo)",
           preparacao: "Preparação (0 a 5)", atuacao: "Atuação (0 a 5)", colaboracao: "Colaboração (0 a 5)", media_0_10: "Média dos três critérios, em 0 a 10",
         };
@@ -438,7 +440,7 @@ serve(async (req) => {
           if (!incluiAtividade("juri_pares", p.created_at, membros)) continue;
           const m = (Number(p.preparacao_score) + Number(p.atuacao_score) + Number(p.colaboracao_score)) / 3;
           addLinha(tPares, {
-            avaliacao_id: p.id, sessao_id: sessaoDoCaso.get(p.case_id) ?? "", grupo_pesq: (await Promise.all(membros.map(pseudo))).join("|"), papel: p.role,
+            avaliacao_id: p.id, sessao_id: sessaoDoCaso.get(p.case_id) ?? "", grupo_cod: await grupoCod(p.group_id), grupo_pesq: (await Promise.all(membros.map(pseudo))).join("|"), papel: p.role,
             avaliador_pesq: await pseudo(p.evaluator_email), avaliado_pesq: await pseudo(p.evaluatee_email),
             preparacao: p.preparacao_score, atuacao: p.atuacao_score, colaboracao: p.colaboracao_score, media_0_10: Math.round(m * 2 * 100) / 100,
             comentario: incluirTexto ? texto(p.comentario) : undefined,
@@ -452,7 +454,7 @@ serve(async (req) => {
         const codsArg = livroArg ? await emBlocos(db, "research_codings", "session_id", sessoesDosCasos.map((s: any) => s.id), "message_id, code_id, source, codebook_id") : [];
         const codDe = (unidade: string, fonte: string) => codsArg.find((c: any) => c.codebook_id === livroArg?.id && c.message_id === unidade && c.source === fonte)?.code_id;
         const colsArg: Record<string, string> = {
-          unidade_id: "Id da unidade (resposta + campo)", resposta_id: "Id da resposta do formulário", sessao_id: "Sessão do júri (liga com juri_avaliacoes)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |",
+          unidade_id: "Id da unidade (resposta + campo)", resposta_id: "Id da resposta do formulário", sessao_id: "Sessão do júri (liga com juri_avaliacoes)", grupo_cod: "Código do grupo (agrupador estável)", grupo_pesq: "Códigos dos integrantes do grupo, separados por |",
           papel: "Papel do grupo (acusação, defesa, júri)", formulario: "Título do formulário", campo: "Pergunta do formulário", caracteres: "Tamanho do texto (caracteres)", enviada_em: "Horário",
           codigo_ia: "Código da IA no livro de argumentos", codigo_humano: "Código do revisor humano (só nas unidades revisadas)", livro_versao: "Versão do livro de códigos",
         };
@@ -464,7 +466,7 @@ serve(async (req) => {
             const membros = porGrupo.get(u.group_id) || [];
             if (!incluiAtividade("juri_argumentos", u.enviada_em, membros)) continue;
             addLinha(tArg, {
-              unidade_id: u.unidade_id, resposta_id: u.response_id, sessao_id: u.session_id, grupo_pesq: (await Promise.all(membros.map(pseudo))).join("|"), papel: u.papel,
+              unidade_id: u.unidade_id, resposta_id: u.response_id, sessao_id: u.session_id, grupo_cod: await grupoCod(u.group_id), grupo_pesq: (await Promise.all(membros.map(pseudo))).join("|"), papel: u.papel,
               formulario: u.formulario, campo: u.campo, caracteres: u.texto.length, enviada_em: u.enviada_em,
               codigo_ia: codDe(u.unidade_id, "ia"), codigo_humano: codDe(u.unidade_id, "humano"), livro_versao: livroArg?.version, texto: incluirTexto ? texto(u.texto) : undefined,
             });
