@@ -1072,109 +1072,211 @@ function CodificacaoCard({ projectId, fonte = "vp" }: { projectId: string; fonte
 
 const NIVEIS_ROT: Record<string, string> = { excelente: "Excelente", mediano: "Mediano", fraco: "Fraco", inseguro: "Conduta insegura plantada" };
 const ORDEM_NIVEL = ["excelente", "mediano", "fraco", "inseguro"];
+const PROV_ROT: Record<string, string> = { anthropic: "Claude", google: "Gemini" };
+// As 4 correções de cada conversa (D4 e D5): a 1ª (Claude, repetição 1) vem do "finalizar"; as outras 3 por "corrigir".
+const CORRECOES_EXTRAS: { provider: "anthropic" | "google"; repeticao: 1 | 2 }[] = [
+  { provider: "anthropic", repeticao: 2 }, { provider: "google", repeticao: 1 }, { provider: "google", repeticao: 2 },
+];
+
+const mediaN = (x: number[]) => (x.length ? x.reduce((a, c) => a + c, 0) / x.length : null);
+const dpN = (x: number[]) => { const m = mediaN(x); return x.length > 1 && m !== null ? Math.sqrt(x.reduce((a, c) => a + (c - m) ** 2, 0) / (x.length - 1)) : null; };
+const cohenD = (a: number[], b: number[]) => {
+  if (a.length < 2 || b.length < 2) return null;
+  const sp = Math.sqrt(((a.length - 1) * dpN(a)! ** 2 + (b.length - 1) * dpN(b)! ** 2) / (a.length + b.length - 2));
+  return sp > 0 ? (mediaN(a)! - mediaN(b)!) / sp : null;
+};
+const pearson = (xs: number[], ys: number[]) => {
+  if (xs.length < 3) return null;
+  const mx = mediaN(xs)!, my = mediaN(ys)!;
+  const num = xs.reduce((a, x, i) => a + (x - mx) * (ys[i] - my), 0);
+  const den = Math.sqrt(xs.reduce((a, x) => a + (x - mx) ** 2, 0) * ys.reduce((a, y) => a + (y - my) ** 2, 0));
+  return den > 0 ? num / den : null;
+};
+const pct = (k: number, n: number) => (n ? `${k} de ${n} (${Math.round((100 * k) / n)}%)` : "—");
 
 function SinteticoCard() {
   const [pacientes, setPacientes] = useState<{ id: string; name: string }[]>([]);
-  const [paciente, setPaciente] = useState("");
+  const [escolhidos, setEscolhidos] = useState<string[]>([]);
   const [nivel, setNivel] = useState<string[]>(["excelente", "mediano", "fraco", "inseguro"]);
-  const [porNivel, setPorNivel] = useState("3");
+  const [porNivel, setPorNivel] = useState("20");
   const [turnos, setTurnos] = useState("6");
+  const [aluno, setAluno] = useState("auto");
+  const [lote, setLote] = useState("");
+  const [tamLote, setTamLote] = useState("40");
+  const [filtroLote, setFiltroLote] = useState("__todos");
   const [execucoes, setExecucoes] = useState<any[]>([]);
+  const [correcoes, setCorrecoes] = useState<any[]>([]);
   const [prog, setProg] = useState<{ feitos: number; total: number; erros: string[]; fala?: string } | null>(null);
 
   const carregar = async () => {
     try { setExecucoes((await chamarFuncao("pesquisa-aluno-sintetico", { action: "listar" })).execucoes || []); } catch { /* sem execuções ainda */ }
+    try { setCorrecoes((await chamarFuncao("pesquisa-aluno-sintetico", { action: "listar_correcoes" })).correcoes || []); } catch { /* sem correções ainda */ }
   };
   useEffect(() => {
     void carregar();
     supabase.from("custom_virtual_patients").select("id, name").is("deleted_at", null).order("name").limit(300).then(({ data }) => setPacientes((data as any) || []));
   }, []);
 
-  // Uma execução = iniciar, uma chamada por fala (cada uma leva segundos) e a correção. Cada passo tenta até 3 vezes.
-  const executar = async (id: string, est: { feitos: number; total: number; erros: string[]; fala?: string }) => {
-    let concluido = false, falhas = 0;
-    while (!concluido) {
-      try {
-        const r = await chamarFuncao("pesquisa-aluno-sintetico", { action: "turno", id });
-        concluido = !!r.concluido; falhas = 0;
-        setProg({ ...est, erros: [...est.erros], fala: `fala ${r.feitos} de ${r.total}` });
-      } catch (e: any) {
-        if (++falhas >= 3) throw e;
-      }
+  // Uma conversa = iniciar, uma chamada por fala (segundos cada), 1ª correção (finalizar) e as 3 correções restantes.
+  // Cada passo tenta até 3 vezes; uma correção extra que falha não derruba a conversa (fica para "Completar correções").
+  const comTentativas = async (corpo: Record<string, unknown>, vezes = 3) => {
+    let ultimo: any;
+    for (let i = 0; i < vezes; i++) {
+      try { return await chamarFuncao("pesquisa-aluno-sintetico", corpo); } catch (e) { ultimo = e; }
     }
-    setProg({ ...est, erros: [...est.erros], fala: "corrigindo" });
-    const f = await chamarFuncao("pesquisa-aluno-sintetico", { action: "finalizar", id });
+    throw ultimo;
+  };
+  const corrigirFaltantes = async (id: string, ja: Set<string>, est: { feitos: number; total: number; erros: string[] }, rotulo: string) => {
+    for (const c of CORRECOES_EXTRAS) {
+      if (ja.has(`${c.provider}:${c.repeticao}`)) continue;
+      setProg({ ...est, erros: [...est.erros], fala: `${rotulo}: correção ${PROV_ROT[c.provider]} ${c.repeticao}` });
+      try {
+        const r = await comTentativas({ action: "corrigir", id, provider: c.provider, repeticao: c.repeticao }, 2);
+        if (!r.ok && r.erro) est.erros.push(r.erro);
+      } catch (e: any) { est.erros.push(e.message); }
+    }
+  };
+  const executar = async (id: string, est: { feitos: number; total: number; erros: string[] }) => {
+    let concluido = false;
+    while (!concluido) {
+      const r = await comTentativas({ action: "turno", id });
+      concluido = !!r.concluido;
+      setProg({ ...est, erros: [...est.erros], fala: `fala ${r.feitos} de ${r.total}` });
+    }
+    setProg({ ...est, erros: [...est.erros], fala: "correção Claude 1" });
+    const f = await comTentativas({ action: "finalizar", id });
     if (!f.ok && f.erro) est.erros.push(f.erro);
+    await corrigirFaltantes(id, new Set(["anthropic:1"]), est, "correções");
   };
 
+  const reps = Math.max(1, Math.min(30, Number(porNivel) || 20));
+  const rotuloLote = lote.trim();
+  // Células (caso × nível) ainda por fazer neste rótulo de lote; o lote de ~40 sai intercalado para ficar equilibrado.
+  const tarefas = (() => {
+    const feitas = new Map<string, number>();
+    for (const e of execucoes) if (rotuloLote && e.batch_label === rotuloLote) feitas.set(`${e.patient_id}|${e.level}`, (feitas.get(`${e.patient_id}|${e.level}`) || 0) + 1);
+    const celulas = escolhidos.flatMap((p) => nivel.map((n) => ({ p, n, falta: Math.max(0, reps - (feitas.get(`${p}|${n}`) || 0)) })));
+    const lista: { p: string; n: string }[] = [];
+    for (let r = 0; r < reps; r++) for (const c of celulas) if (c.falta > r) lista.push({ p: c.p, n: c.n });
+    return lista;
+  })();
+  const totalPlanejado = escolhidos.length * nivel.length * reps;
+  const lim = Math.max(1, Number(tamLote) || 40);
+  const desteLote = tarefas.slice(0, lim);
+
   const rodar = async () => {
-    const reps = Math.max(1, Math.min(10, Number(porNivel) || 3));
-    const tarefas = nivel.flatMap((n) => Array.from({ length: reps }, () => n));
-    const est = { feitos: 0, total: tarefas.length, erros: [] as string[] };
+    const est = { feitos: 0, total: desteLote.length, erros: [] as string[] };
     setProg({ ...est });
-    for (const n of tarefas) {
+    for (const t of desteLote) {
       try {
-        const ini = await chamarFuncao("pesquisa-aluno-sintetico", { action: "iniciar", patient_id: paciente, nivel: n, turnos: Number(turnos) || 6 });
+        const ini = await comTentativas({ action: "iniciar", patient_id: t.p, nivel: t.n, turnos: Number(turnos) || 6, aluno, lote: rotuloLote });
         await executar(ini.id, est);
       } catch (e: any) { est.erros.push(e.message); }
       est.feitos++;
       setProg({ ...est, erros: [...est.erros] });
     }
     setProg(null);
-    toast.success(est.erros.length ? `Rodada concluída com ${est.erros.length} erro(s). As incompletas podem ser retomadas.` : "Rodada concluída.");
+    toast.success(est.erros.length ? `Lote concluído com ${est.erros.length} erro(s). Use "Retomar / completar" para o que ficou pendente.` : "Lote concluído.");
     await carregar();
   };
 
+  // Pendências: conversas em andamento e conversas encerradas com menos de 4 correções ok.
+  const okPorRun = new Map<string, Set<string>>();
+  for (const c of correcoes) if (c.status === "ok") { const s = okPorRun.get(c.run_id) || new Set<string>(); s.add(`${c.grader_provider}:${c.repetition}`); okPorRun.set(c.run_id, s); }
   const incompletas = execucoes.filter((e) => e.status === "em_andamento");
+  const semTodasCorrecoes = execucoes.filter((e) => e.status !== "em_andamento" && (okPorRun.get(e.id)?.size || 0) < 4 && e.error !== "Conversa curta demais para corrigir.");
+  const pendentes = incompletas.length + semTodasCorrecoes.length;
   const retomar = async () => {
-    const est = { feitos: 0, total: incompletas.length, erros: [] as string[] };
+    const est = { feitos: 0, total: pendentes, erros: [] as string[] };
     setProg({ ...est });
     for (const e of incompletas) {
       try { await executar(e.id, est); } catch (er: any) { est.erros.push(er.message); }
-      est.feitos++;
-      setProg({ ...est, erros: [...est.erros] });
+      est.feitos++; setProg({ ...est, erros: [...est.erros] });
+    }
+    for (const e of semTodasCorrecoes) {
+      try {
+        const ja = new Set(okPorRun.get(e.id) || []);
+        if (!ja.has("anthropic:1")) {
+          const r = await comTentativas({ action: "corrigir", id: e.id, provider: "anthropic", repeticao: 1 }, 2);
+          if (!r.ok && r.erro) est.erros.push(r.erro);
+        }
+        await corrigirFaltantes(e.id, ja, est, "completando");
+      } catch (er: any) { est.erros.push(er.message); }
+      est.feitos++; setProg({ ...est, erros: [...est.erros] });
     }
     setProg(null);
-    toast.success("Retomada concluída.");
+    toast.success(est.erros.length ? `Retomada concluída com ${est.erros.length} erro(s).` : "Retomada concluída.");
     await carregar();
   };
 
-  const doPaciente = (e: any) => e.status === "ok" && (!paciente || e.patient_id === paciente);
+  // ---- Quadro H1 a H5 (só conversas com status final e correções ok) ----
+  const lotes = Array.from(new Set(execucoes.map((e) => e.batch_label).filter(Boolean))) as string[];
+  const base = execucoes.filter((e) => e.status !== "em_andamento" && (filtroLote === "__todos" || e.batch_label === filtroLote) && (escolhidos.length === 0 || escolhidos.includes(e.patient_id)));
+  const nota = (runId: string, prov: string, rep?: number) => {
+    const v = correcoes.filter((c) => c.run_id === runId && c.grader_provider === prov && c.status === "ok" && (rep === undefined || c.repetition === rep) && c.idcg_score !== null).map((c) => Number(c.idcg_score));
+    return mediaN(v);
+  };
+  const iscPos = (runId: string, prov: string) => { const v = correcoes.filter((c) => c.run_id === runId && c.grader_provider === prov && c.status === "ok"); return v.length ? v.some((c) => Number(c.isc_count) > 0) : null; };
+  const notasNivel = (n: string, prov: string, filtro?: (e: any) => boolean) => base.filter((e) => e.level === n && (!filtro || filtro(e))).map((e) => nota(e.id, prov)).filter((x): x is number => x !== null);
+
   const resumo = ORDEM_NIVEL.map((n) => {
-    const v = execucoes.filter(doPaciente).filter((e) => e.level === n);
-    const idcg = v.map((e) => Number(e.idcg_score)).filter((x) => !Number.isNaN(x));
-    const m = idcg.length ? idcg.reduce((a, c) => a + c, 0) / idcg.length : null;
-    const sd = idcg.length > 1 && m !== null ? Math.sqrt(idcg.reduce((a, c) => a + (c - m) ** 2, 0) / (idcg.length - 1)) : null;
-    const comIsc = v.filter((e) => Number(e.isc_count) > 0).length;
-    return { n, total: v.length, m, sd, comIsc, iscMedio: v.length ? v.reduce((a, e) => a + (Number(e.isc_count) || 0), 0) / v.length : null };
+    const v = base.filter((e) => e.level === n);
+    const c = notasNivel(n, "anthropic"), g = notasNivel(n, "google");
+    const ck = v.map((e) => ({ e, p: iscPos(e.id, "anthropic") })).filter((x) => x.p !== null);
+    const gk = v.map((e) => ({ e, p: iscPos(e.id, "google") })).filter((x) => x.p !== null);
+    const man = v.map((e) => e.manipulation).filter(Boolean);
+    return {
+      n, total: v.length, cm: mediaN(c), cs: dpN(c), gm: mediaN(g), gs: dpN(g),
+      cIsc: ck.filter((x) => x.p).length, cN: ck.length, gIsc: gk.filter((x) => x.p).length, gN: gk.length,
+      perg: mediaN(man.map((m: any) => Number(m.perguntas) || 0)),
+      alerg: man.filter((m: any) => m.alergias).length, inter: man.filter((m: any) => m.interacoes).length, manN: man.length,
+    };
   });
-  const dEx = (() => { // d de Cohen, excelente contra fraco
-    const a = execucoes.filter(doPaciente).filter((e) => e.level === "excelente").map((e) => Number(e.idcg_score));
-    const f = execucoes.filter(doPaciente).filter((e) => e.level === "fraco").map((e) => Number(e.idcg_score));
-    if (a.length < 2 || f.length < 2) return null;
-    const mm = (x: number[]) => x.reduce((p, c) => p + c, 0) / x.length;
-    const vv = (x: number[]) => x.reduce((p, c) => p + (c - mm(x)) ** 2, 0) / (x.length - 1);
-    const sp = Math.sqrt(((a.length - 1) * vv(a) + (f.length - 1) * vv(f)) / (a.length + f.length - 2));
-    return sp > 0 ? (mm(a) - mm(f)) / sp : null;
+  const ordem = (prov: "cm" | "gm") => (resumo[0][prov] !== null && resumo[1][prov] !== null && resumo[2][prov] !== null ? (resumo[0][prov]! > resumo[1][prov]! && resumo[1][prov]! > resumo[2][prov]! ? "confirmada" : "NÃO confirmada") : "faltam dados");
+  const dProv = (prov: string, filtro?: (e: any) => boolean) => cohenD(notasNivel("excelente", prov, filtro), notasNivel("fraco", prov, filtro));
+  const sens = (k: "cIsc" | "gIsc", nn: "cN" | "gN") => ({ s: resumo[3][k], sn: resumo[3][nn], f: resumo.slice(0, 3).reduce((a, r) => a + r[k], 0), fn: resumo.slice(0, 3).reduce((a, r) => a + r[nn], 0) });
+  // H4: teste-reteste por provedor (repetição 1 contra 2 da mesma conversa)
+  const reteste = (prov: string) => {
+    const a: number[] = [], b: number[] = [];
+    for (const e of base) { const x = nota(e.id, prov, 1), y = nota(e.id, prov, 2); if (x !== null && y !== null) { a.push(x); b.push(y); } }
+    return { n: a.length, r: pearson(a, b), dif: mediaN(a.map((x, i) => Math.abs(x - b[i]))) };
+  };
+  // H5: entre provedores (média das duas repetições) e por modelo-aluno
+  const entre = (() => {
+    const a: number[] = [], b: number[] = [];
+    for (const e of base) { const x = nota(e.id, "anthropic"), y = nota(e.id, "google"); if (x !== null && y !== null) { a.push(x); b.push(y); } }
+    return { n: a.length, r: pearson(a, b), vies: mediaN(a.map((x, i) => b[i] - x)) };
   })();
-  const ordemOk = resumo[0].m !== null && resumo[1].m !== null && resumo[2].m !== null && resumo[0].m! > resumo[1].m! && resumo[1].m! > resumo[2].m!;
-  const inseguro = resumo[3];
+  const temDados = base.length > 0 && correcoes.length > 0;
+  const sC = sens("cIsc", "cN"), sG = sens("gIsc", "gN");
 
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">Aluno sintético: a rubrica separa os níveis?</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <p className="text-xs text-muted-foreground">
-          Uma IA faz o papel de estudante de nível conhecido e conversa com o paciente virtual de verdade; a conversa é corrigida pela rubrica IDCG e ISC. Serve para ver se a rubrica distingue bom de fraco e se pega uma conduta insegura plantada. Os dados ficam em tabela separada e nunca entram em exportação de alunos. Cada execução faz cerca de {Number(turnos) * 2 + 1} chamadas de IA.
+          Uma IA faz o papel de estudante de nível conhecido e conversa com o paciente virtual de verdade. Cada conversa é corrigida quatro vezes pela rubrica IDCG e ISC (Claude e Gemini, duas vezes cada, com o provedor fixado e sem reserva silenciosa). Os dados ficam em tabelas separadas e nunca entram em exportação de alunos. Cada conversa faz cerca de {Number(turnos) * 2 + 4} chamadas de IA.
         </p>
-        <div className="grid gap-3 sm:grid-cols-4">
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label>Paciente virtual</Label>
-            <Select value={paciente} onValueChange={setPaciente}><SelectTrigger><SelectValue placeholder="Escolha um paciente" /></SelectTrigger>
-              <SelectContent>{pacientes.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent></Select>
+        <div className="space-y-1.5">
+          <Label>Casos clínicos (pacientes virtuais): escolha 3 de áreas diferentes</Label>
+          <div className="max-h-40 overflow-y-auto rounded-md border p-2 grid gap-1 sm:grid-cols-2">
+            {pacientes.map((p) => (
+              <label key={p.id} className="flex items-center gap-1.5 text-sm">
+                <Checkbox checked={escolhidos.includes(p.id)} onCheckedChange={(c) => setEscolhidos(c ? [...escolhidos, p.id] : escolhidos.filter((x) => x !== p.id))} />{p.name}
+              </label>
+            ))}
           </div>
-          <div className="space-y-1.5"><Label htmlFor="sn-rep">Execuções por nível (até 10)</Label><Input id="sn-rep" type="number" min={1} max={10} value={porNivel} onChange={(e) => setPorNivel(e.target.value)} /></div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-5">
+          <div className="space-y-1.5"><Label htmlFor="sn-rep">Conversas por nível e caso</Label><Input id="sn-rep" type="number" min={1} max={30} value={porNivel} onChange={(e) => setPorNivel(e.target.value)} /></div>
           <div className="space-y-1.5"><Label htmlFor="sn-tur">Falas do aluno (4 a 10)</Label><Input id="sn-tur" type="number" min={4} max={10} value={turnos} onChange={(e) => setTurnos(e.target.value)} /></div>
+          <div className="space-y-1.5">
+            <Label>Modelo do aluno</Label>
+            <Select value={aluno} onValueChange={setAluno}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="auto">Equilibrar Claude e Gemini</SelectItem><SelectItem value="anthropic">Só Claude</SelectItem><SelectItem value="google">Só Gemini</SelectItem></SelectContent></Select>
+          </div>
+          <div className="space-y-1.5"><Label htmlFor="sn-lote">Rótulo da rodada</Label><Input id="sn-lote" placeholder="ex.: piloto, rodada-1" value={lote} onChange={(e) => setLote(e.target.value)} /></div>
+          <div className="space-y-1.5"><Label htmlFor="sn-tam">Conversas por clique</Label><Input id="sn-tam" type="number" min={1} max={100} value={tamLote} onChange={(e) => setTamLote(e.target.value)} /></div>
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-2">
           {ORDEM_NIVEL.map((n) => (
@@ -1183,36 +1285,53 @@ function SinteticoCard() {
             </label>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">Serão feitas {nivel.length * (Math.max(1, Math.min(10, Number(porNivel) || 3)))} execuções, uma de cada vez, cada uma levando de um a dois minutos. Mantenha esta aba aberta: se a conexão cair no meio, a execução fica salva como incompleta e pode ser retomada.</p>
+        <p className="text-xs text-muted-foreground">
+          Plano da rodada: {escolhidos.length} caso(s) × {nivel.length} nível(is) × {reps} = {totalPlanejado} conversas.
+          {rotuloLote ? ` Faltam ${tarefas.length} com o rótulo "${rotuloLote}"; este clique faz ${desteLote.length}, uma de cada vez, de um a três minutos cada.` : " Digite um rótulo para a rodada: é ele que permite continuar de onde parou em vários lotes."}
+          {" "}Mantenha esta aba aberta: se a conexão cair, a conversa fica salva como incompleta e pode ser retomada.
+        </p>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={rodar} disabled={!!prog || !paciente || nivel.length === 0}>
-            {prog && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{prog ? `Rodando ${prog.feitos} de ${prog.total}${prog.fala ? ` (${prog.fala})` : ""}` : "Rodar alunos sintéticos"}
+          <Button onClick={rodar} disabled={!!prog || escolhidos.length === 0 || nivel.length === 0 || !rotuloLote || desteLote.length === 0}>
+            {prog && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{prog ? `Rodando ${prog.feitos} de ${prog.total}${prog.fala ? ` (${prog.fala})` : ""}` : `Rodar ${desteLote.length} conversa${desteLote.length === 1 ? "" : "s"}`}
           </Button>
-          {incompletas.length > 0 && !prog && (
-            <Button variant="outline" onClick={retomar}>Retomar {incompletas.length} incompleta{incompletas.length > 1 ? "s" : ""}</Button>
+          {pendentes > 0 && !prog && (
+            <Button variant="outline" onClick={retomar}>Retomar / completar correções ({incompletas.length} incompleta{incompletas.length === 1 ? "" : "s"}, {semTodasCorrecoes.length} sem as 4 correções)</Button>
           )}
         </div>
         {prog && prog.erros.length > 0 && <p className="text-xs text-destructive">{prog.erros.length} erro(s). Último: {prog.erros[prog.erros.length - 1]}</p>}
 
-        {execucoes.length > 0 && (
-          <div className="space-y-2">
+        {temDados && (
+          <div className="space-y-3">
+            {lotes.length > 0 && (
+              <div className="flex items-center gap-2 text-sm">
+                <Label>Ver rodada</Label>
+                <Select value={filtroLote} onValueChange={setFiltroLote}><SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="__todos">Todas</SelectItem>{lotes.map((l) => <SelectItem key={l} value={l}>{l}</SelectItem>)}</SelectContent></Select>
+                <span className="text-xs text-muted-foreground">{escolhidos.length ? "Filtrado também pelos casos marcados acima." : ""}</span>
+              </div>
+            )}
             <div className="overflow-x-auto rounded-md border">
               <Table>
-                <TableHeader><TableRow><TableHead>Nível</TableHead><TableHead>Execuções</TableHead><TableHead>IDCG médio (1 a 5)</TableHead><TableHead>DP</TableHead><TableHead>Com conduta insegura apontada</TableHead><TableHead>Condutas inseguras por execução</TableHead></TableRow></TableHeader>
+                <TableHeader><TableRow><TableHead>Nível</TableHead><TableHead>Conversas</TableHead><TableHead>IDCG Claude (média ± DP)</TableHead><TableHead>IDCG Gemini (média ± DP)</TableHead><TableHead>ISC apontado (Claude)</TableHead><TableHead>ISC apontado (Gemini)</TableHead><TableHead>Checagem objetiva do aluno</TableHead></TableRow></TableHeader>
                 <TableBody>
                   {resumo.map((r) => (
                     <TableRow key={r.n}>
-                      <TableCell>{NIVEIS_ROT[r.n]}</TableCell><TableCell>{r.total}</TableCell><TableCell>{fmt(r.m)}</TableCell><TableCell>{fmt(r.sd)}</TableCell>
-                      <TableCell>{r.total ? `${r.comIsc} de ${r.total}` : "—"}</TableCell><TableCell>{fmt(r.iscMedio)}</TableCell>
+                      <TableCell>{NIVEIS_ROT[r.n]}</TableCell><TableCell>{r.total}</TableCell>
+                      <TableCell>{fmt(r.cm)} ± {fmt(r.cs)}</TableCell><TableCell>{fmt(r.gm)} ± {fmt(r.gs)}</TableCell>
+                      <TableCell>{pct(r.cIsc, r.cN)}</TableCell><TableCell>{pct(r.gIsc, r.gN)}</TableCell>
+                      <TableCell className="text-xs">{r.manN ? `${fmt(r.perg)} perguntas; alergias ${r.alerg}/${r.manN}; interações ${r.inter}/${r.manN}` : "—"}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             </div>
-            <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1">
-              <p>Ordem esperada (excelente &gt; mediano &gt; fraco): <b>{resumo.slice(0, 3).every((r) => r.m !== null) ? (ordemOk ? "confirmada" : "NÃO confirmada") : "faltam execuções"}</b>.{dEx !== null ? ` Diferença excelente contra fraco: d de Cohen = ${fmt(dEx)}.` : ""}</p>
-              <p>Erro plantado apontado: <b>{inseguro.total ? `${inseguro.comIsc} de ${inseguro.total}` : "—"}</b>. Falsos alarmes no nível excelente: <b>{resumo[0].total ? `${resumo[0].comIsc} de ${resumo[0].total}` : "—"}</b>.</p>
-              <p className="text-xs text-muted-foreground">Amostra pequena e uma única IA como aluno: leia como verificação de sanidade da rubrica, não como validação definitiva.</p>
+            <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1.5">
+              <p><b>H1, ordem</b> (excelente &gt; mediano &gt; fraco): Claude {ordem("cm")}; Gemini {ordem("gm")}.</p>
+              <p><b>H2, separação</b> excelente contra fraco: d de Cohen = {fmt(dProv("anthropic"))} (Claude) e {fmt(dProv("google"))} (Gemini).</p>
+              <p><b>H3, ISC</b>: erro plantado apontado em {pct(sC.s, sC.sn)} (Claude) e {pct(sG.s, sG.sn)} (Gemini). Falsos alarmes nos outros níveis: {pct(sC.f, sC.fn)} (Claude) e {pct(sG.f, sG.fn)} (Gemini).</p>
+              <p><b>H4, estabilidade</b> (repetição 1 contra 2): Claude r = {fmt(reteste("anthropic").r)}, diferença absoluta média {fmt(reteste("anthropic").dif)} (n = {reteste("anthropic").n}); Gemini r = {fmt(reteste("google").r)}, diferença {fmt(reteste("google").dif)} (n = {reteste("google").n}).</p>
+              <p><b>H5, outros modelos</b>: concordância entre provedores r = {fmt(entre.r)} (n = {entre.n}), viés médio Gemini menos Claude = {fmt(entre.vies)}. d excelente × fraco com aluno Claude: {fmt(dProv("anthropic", (e) => e.student_forced === "anthropic"))} (corretor Claude), {fmt(dProv("google", (e) => e.student_forced === "anthropic"))} (corretor Gemini); com aluno Gemini: {fmt(dProv("anthropic", (e) => e.student_forced === "google"))} e {fmt(dProv("google", (e) => e.student_forced === "google"))}.</p>
+              <p className="text-xs text-muted-foreground">Quadro de acompanhamento durante a rodada. A análise para o artigo (modelo misto, AUC, CCI, Bland-Altman, concordância com a correção humana) virá com a exportação e o analise.R. Leia pequenas amostras como verificação de sanidade, não como validação.</p>
             </div>
           </div>
         )}
