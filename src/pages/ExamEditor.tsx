@@ -1139,6 +1139,18 @@ export default function ExamEditorPage() {
       toast.error("Não foi possível alterar o status da prova.");
       return;
     }
+    // O status exibido é calculado a partir da publicação: com a prova publicada ela
+    // sempre aparece "em aplicação". Ao escolher outro status, encerra a publicação.
+    if (newStatus !== "in_progress" && publication?.is_active) {
+      const { error: pubErr } = await supabase.from("exam_publications").update({ is_active: false }).eq("id", publication.id);
+      if (pubErr) {
+        toast.error("Status salvo, mas não foi possível encerrar a publicação da prova.");
+      } else {
+        setPublication({ ...publication, is_active: false });
+      }
+    } else if (newStatus === "in_progress" && !publication?.is_active) {
+      toast.info('Para aplicar a prova, publique-a na aba "Aplicação".');
+    }
     setExamStatus(newStatus);
     toast.success(`Status alterado para "${examStatusConfig[newStatus as keyof typeof examStatusConfig]?.label || newStatus}".`);
   };
