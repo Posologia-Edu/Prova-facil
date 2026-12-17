@@ -1134,7 +1134,11 @@ export default function ExamEditorPage() {
 
   const handleStatusChange = async (newStatus: string) => {
     if (!examId) return;
-    await supabase.from("exams").update({ status: newStatus }).eq("id", examId);
+    const { error } = await supabase.from("exams").update({ status: newStatus }).eq("id", examId);
+    if (error) {
+      toast.error("Não foi possível alterar o status da prova.");
+      return;
+    }
     setExamStatus(newStatus);
     toast.success(`Status alterado para "${examStatusConfig[newStatus as keyof typeof examStatusConfig]?.label || newStatus}".`);
   };
